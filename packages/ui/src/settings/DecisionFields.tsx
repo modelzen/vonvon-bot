@@ -1,4 +1,4 @@
-import {DECISION_API_PROVIDERS, decisionApiProviderLabel, isKnownJudgeSelection, type AgentId, type DecisionModelsView, type JudgeSelectionView, type ModelCatalog, type ToolState} from '@vonvon/protocol';
+import {DECISION_API_PROVIDERS, NATIVE_JUDGE_BACKEND_IDS, backendLabel, decisionApiProviderLabel, isKnownJudgeSelection, type AgentId, type DecisionModelsView, type JudgeSelectionView, type ModelCatalog, type ToolState} from '@vonvon/protocol';
 import {SelectControl} from '../reference/components/ui';
 import type {DecisionConfigurationState} from './useDecisionConfiguration';
 import {DecisionPicker, decisionApiModels, isDecisionApiProvider, type DecisionPickerValue, type DecisionCatalogs, type DecisionPickerService} from './DecisionPicker';
@@ -41,6 +41,9 @@ export function providerDecisionProblem(value: JudgeSelectionView, providers: Pr
     if (!service.keySet) return `请先添加 ${name} 密钥。`;
     return provider === 'custom' && service.endpointConfigured === false ? '请先在决策模型设置中配置自定义接口地址。' : undefined;
   }
+  if (!(NATIVE_JUDGE_BACKEND_IDS as readonly string[]).includes(provider)) {
+    return `${backendLabel(provider)} 暂不支持作为决策模型，请改选支持无工具隔离的决策 Provider。`;
+  }
   return providers.some(item => item.id === provider) ? undefined : `这个决策 Provider 现在不可用，先${onDevice(where, '安装')}并配置好。`;
 }
 
@@ -59,7 +62,7 @@ export function DecisionFields({groupBackend, value, effective, onChange, disabl
   providers: Provider[]; services?: DecisionModelsView; catalogs?: DecisionCatalogs; tools?: readonly ToolState[]; configuration?: DecisionConfigurationState;
   onProviderChange?: (provider: string) => void; onOpenProviders?: () => void; onOpenSecrets?: (provider?: string) => void; initial?: boolean;
 }) {
-  const {catalogs: loadedCatalogs} = useDecisionCatalogs(suppliedCatalogs === undefined);
+  const {catalogs: loadedCatalogs, refreshing, refresh} = useDecisionCatalogs(suppliedCatalogs === undefined);
   const catalogs = suppliedCatalogs ?? loadedCatalogs;
   const service = services?.find(item => item.provider === 'typesafe');
   const decisionServices: DecisionPickerService[] = DECISION_API_PROVIDERS.map(provider => {
@@ -72,6 +75,8 @@ export function DecisionFields({groupBackend, value, effective, onChange, disabl
   return <div className="gd-decision-fields">
     {!editable && <p className="gd-note" role="alert">当前客户端无法编辑已保存的决策设置。</p>}
     <DecisionPicker value={selection} catalogs={catalogs} jevModels={service?.models} decisionServices={decisionServices} context="group" disabled={disabled || !editable}
+      refreshing={refreshing}
+      onRefresh={suppliedCatalogs === undefined ? () => void refresh() : undefined}
       availableProviders={providers.map(provider => provider.id)} keyState={!services ? 'loading' : !service || service.keyUnreadable ? 'unreadable' : service.keySet ? 'ready' : 'missing'}
       onOpenProviders={onOpenProviders} onManageKey={onOpenSecrets ? (provider = 'typesafe') => onOpenSecrets(provider) : undefined}
       onChange={next => {

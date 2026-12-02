@@ -123,3 +123,10 @@ it('uses each hosted provider key state instead of the TypeSafe key state', () =
   expect(providerDecisionProblem({kind: 'decision', provider: 'vercel', model: 'typesafe-ai/jev'}, [codex], props.services)).toBeUndefined();
   expect(providerDecisionProblem({kind: 'decision', provider: 'custom', model: 'jev-latest'}, [codex], props.services)).toContain('接口地址');
 });
+it('accepts tool-less Antigravity judging when available and rejects unsupported OpenCode even when installed', () => {
+  const agy = {id: 'antigravity-acp', displayName: 'Antigravity'};
+  const opencode = {id: 'opencode-acp', displayName: 'OpenCode'};
+  expect(providerDecisionProblem({kind: 'llm', backend: 'antigravity-acp', model: 'gemini-3-flash'}, [codex, agy], services)).toBeUndefined();
+  expect(providerDecisionProblem({kind: 'llm', backend: 'antigravity-acp', model: 'gemini-3-flash'}, [codex], services)).toContain('不可用');
+  expect(providerDecisionProblem({kind: 'llm', backend: 'opencode-acp', model: 'deepseek/deepseek-chat'}, [codex, opencode], services)).toContain('暂不支持作为决策模型');
+});
