@@ -32,13 +32,11 @@ export interface AcpClientOptions {
   onPermissionRequest?: (params: AcpPermissionRequestParams) => AcpPermissionOutcome | Promise<AcpPermissionOutcome>;
 }
 
-/** Pick the safest `allow_once` option for full-access runs; never pick `allow_always` so global user config stays untouched. */
+/** Pick ONLY an explicit `allow_once` option for full-access runs; never pick `allow_always` so global provider config stays untouched. */
 export function allowOncePermissionOutcome(params: AcpPermissionRequestParams): AcpPermissionOutcome {
   const options = params.options ?? [];
   const allowOnce = options.find(opt => opt.kind === 'allow_once');
   if (allowOnce) return { outcome: 'selected', optionId: allowOnce.optionId };
-  const allowAny = options.find(opt => typeof opt.kind === 'string' && opt.kind.startsWith('allow'));
-  if (allowAny) return { outcome: 'selected', optionId: allowAny.optionId };
   return { outcome: 'cancelled' };
 }
 

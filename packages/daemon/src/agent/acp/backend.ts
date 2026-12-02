@@ -21,6 +21,7 @@ import type {
   AcpProviderSpec,
   AcpSessionListItem,
   AcpSessionNewResult,
+  AcpSetConfigOptionResult,
 } from './types';
 
 interface ModelCacheEntry {
@@ -255,14 +256,23 @@ export class AcpAgentBackend implements AgentBackend {
         this.rememberObservedConfigOptions(bin, session.configOptions);
       }
 
-      const appliedModel = await this.applyInitialConfig(client, session.sessionId, extracted.configOptionIds, opts.model, opts.effort);
+      const applied = await this.applyInitialConfig(
+        client,
+        session.sessionId,
+        extracted.configOptionIds,
+        extracted.supportedEfforts,
+        opts.model,
+        opts.effort,
+        options => this.rememberObservedConfigOptions(bin, options),
+      );
       return new AcpThread({
         spec: this.spec,
         client,
         sessionId: session.sessionId,
-        configOptionIds: extracted.configOptionIds,
-        currentModel: appliedModel.model,
-        currentEffort: appliedModel.effort,
+        configOptionIds: applied.configOptionIds,
+        supportedEfforts: applied.supportedEfforts,
+        currentModel: applied.model,
+        currentEffort: applied.effort,
         pendingInstructions: opts.profile?.instructions,
         onConfigOptionsObserved: options => this.rememberObservedConfigOptions(bin, options),
       });
@@ -309,13 +319,25 @@ export class AcpAgentBackend implements AgentBackend {
         this.rememberObservedConfigOptions(bin, session.configOptions);
       }
       const cachedConfigIds = modelCaches.get(this.id)?.configOptionIds ?? {};
-      const configOptionIds = { ...cachedConfigIds, ...extracted.configOptionIds };
-      const applied = await this.applyInitialConfig(client, opts.sessionId, configOptionIds, opts.model, opts.effort);
+      const initialConfigIds = session.configOptions?.length
+        ? extracted.configOptionIds
+        : { ...cachedConfigIds, ...extracted.configOptionIds };
+      const initialSupportedEfforts = session.configOptions?.length ? extracted.supportedEfforts : undefined;
+      const applied = await this.applyInitialConfig(
+        client,
+        opts.sessionId,
+        initialConfigIds,
+        initialSupportedEfforts,
+        opts.model,
+        opts.effort,
+        options => this.rememberObservedConfigOptions(bin, options),
+      );
       return new AcpThread({
         spec: this.spec,
         client,
         sessionId: opts.sessionId,
-        configOptionIds,
+        configOptionIds: applied.configOptionIds,
+        supportedEfforts: applied.supportedEfforts,
         currentModel: applied.model,
         currentEffort: applied.effort,
         onConfigOptionsObserved: options => this.rememberObservedConfigOptions(bin, options),
@@ -331,18 +353,36 @@ export class AcpAgentBackend implements AgentBackend {
     client: AcpClient,
     sessionId: string,
     configOptionIds: { model?: string; thoughtLevel?: string },
+    initialSupportedEfforts: string[] | undefined,
     model?: string,
     effort?: string,
-  ): Promise<{ model?: string; effort?: string }> {
+    onConfigOptionsObserved?: (options: AcpConfigOption[]) => void,
+  ): Promise<{
+    model?: string;
+    effort?: string;
+    configOptionIds: { model?: string; thoughtLevel?: string };
+    supportedEfforts?: string[];
+  }> {
     let appliedModel: string | undefined;
     let appliedEffort: string | undefined;
+    let effectiveConfigIds = { ...configOptionIds };
+    let supportedEfforts = initialSupportedEfforts ? [...initialSupportedEfforts] : undefined;
     if (model) {
-      if (configOptionIds.model) {
-        await client.request('session/set_config_option', {
+      if (effectiveConfigIds.model) {
+        const reply = await client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {
           sessionId,
-          configId: configOptionIds.model,
+          configId: effectiveConfigIds.model,
           value: model,
         }, 10_000);
+        if (reply?.configOptions?.length) {
+          const refreshed = extractAcpModels({ configOptions: reply.configOptions }, this.spec.vendor);
+          effectiveConfigIds = {
+            ...(refreshed.configOptionIds.model ?? effectiveConfigIds.model ? { model: refreshed.configOptionIds.model ?? effectiveConfigIds.model } : {}),
+            ...(refreshed.configOptionIds.thoughtLevel ? { thoughtLevel: refreshed.configOptionIds.thoughtLevel } : {}),
+          };
+          supportedEfforts = refreshed.supportedEfforts;
+          onConfigOptionsObserved?.(reply.configOptions);
+        }
       } else {
         await client.request('session/set_model', {
           sessionId,
@@ -351,16 +391,28 @@ export class AcpAgentBackend implements AgentBackend {
       }
       appliedModel = model;
     }
-    if (effort && configOptionIds.thoughtLevel) {
-      await client.request('session/set_config_option', {
+    const effortSupported = !supportedEfforts || supportedEfforts.length === 0 || supportedEfforts.includes(effort ?? '');
+    if (effort && effectiveConfigIds.thoughtLevel && effortSupported) {
+      await client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {
         sessionId,
-        configId: configOptionIds.thoughtLevel,
+        configId: effectiveConfigIds.thoughtLevel,
         value: effort,
-      }, 10_000).then(() => { appliedEffort = effort; }).catch(err => {
+      }, 10_000).then(reply => {
+        appliedEffort = effort;
+        if (reply?.configOptions?.length) {
+          const refreshed = extractAcpModels({ configOptions: reply.configOptions }, this.spec.vendor);
+          effectiveConfigIds = {
+            ...(refreshed.configOptionIds.model ?? effectiveConfigIds.model ? { model: refreshed.configOptionIds.model ?? effectiveConfigIds.model } : {}),
+            ...(refreshed.configOptionIds.thoughtLevel ? { thoughtLevel: refreshed.configOptionIds.thoughtLevel } : {}),
+          };
+          supportedEfforts = refreshed.supportedEfforts;
+          onConfigOptionsObserved?.(reply.configOptions);
+        }
+      }).catch(err => {
         log.warn('agent', 'acp-initial-effort-failed', { backend: this.id, effort, error: sanitizeAcpError(err) });
       });
     }
-    return { model: appliedModel, effort: appliedEffort };
+    return { model: appliedModel, effort: appliedEffort, configOptionIds: effectiveConfigIds, supportedEfforts };
   }
 
   async listThreads(cwd: string, limit = 15): Promise<ThreadSummary[]> {

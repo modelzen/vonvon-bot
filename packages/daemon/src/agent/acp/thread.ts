@@ -15,7 +15,7 @@ import type {
 } from '../types';
 import type { AcpClient } from './client';
 import { extractAcpModels, publicAcpError, sanitizeAcpError } from './models';
-import type { AcpConfigOption, AcpPromptResult, AcpProviderSpec, AcpSessionUpdateParams } from './types';
+import type { AcpConfigOption, AcpPromptResult, AcpProviderSpec, AcpSessionUpdateParams, AcpSetConfigOptionResult } from './types';
 
 function mapAcpToolKind(kind: unknown): ToolKind {
   switch (kind) {
@@ -134,6 +134,7 @@ export interface AcpThreadOptions {
   client: AcpClient;
   sessionId: string;
   configOptionIds: { model?: string; thoughtLevel?: string };
+  supportedEfforts?: ReasoningEffort[];
   currentModel?: string;
   currentEffort?: ReasoningEffort;
   pendingInstructions?: string;
@@ -147,17 +148,20 @@ export class AcpThread implements AgentThread {
   private readonly spec: AcpProviderSpec;
   private readonly client: AcpClient;
   private configOptionIds: { model?: string; thoughtLevel?: string };
+  private supportedEfforts: ReasoningEffort[] | undefined;
   private currentModel: string | undefined;
   private currentEffort: ReasoningEffort | undefined;
   private pendingInstructions: string | undefined;
   private readonly onConfigOptionsObserved?: (options: AcpConfigOption[]) => void;
   private closed = false;
+  private closing: Promise<void> | undefined;
 
   constructor(opts: AcpThreadOptions) {
     this.spec = opts.spec;
     this.client = opts.client;
     this.sessionId = opts.sessionId;
     this.configOptionIds = { ...opts.configOptionIds };
+    this.supportedEfforts = opts.supportedEfforts ? [...opts.supportedEfforts] : undefined;
     this.currentModel = opts.currentModel;
     this.currentEffort = opts.currentEffort;
     this.pendingInstructions = opts.pendingInstructions;
@@ -256,9 +260,7 @@ export class AcpThread implements AgentThread {
         case 'config_option_update': {
           const configOptions = Array.isArray(update.configOptions) ? update.configOptions as AcpConfigOption[] : undefined;
           if (configOptions?.length) {
-            const extracted = extractAcpModels({ configOptions }, this.spec.vendor);
-            this.configOptionIds = { ...this.configOptionIds, ...extracted.configOptionIds };
-            this.onConfigOptionsObserved?.(configOptions);
+            this.applyObservedConfigOptions(configOptions);
           }
           break;
         }
@@ -323,20 +325,36 @@ export class AcpThread implements AgentThread {
     };
   }
 
+  private applyObservedConfigOptions(configOptions: AcpConfigOption[]): void {
+    const extracted = extractAcpModels({ configOptions }, this.spec.vendor);
+    this.configOptionIds = {
+      ...(extracted.configOptionIds.model ?? this.configOptionIds.model ? { model: extracted.configOptionIds.model ?? this.configOptionIds.model } : {}),
+      ...(extracted.configOptionIds.thoughtLevel ? { thoughtLevel: extracted.configOptionIds.thoughtLevel } : {}),
+    };
+    this.supportedEfforts = extracted.supportedEfforts;
+    this.currentEffort = extracted.currentThoughtLevel;
+    this.onConfigOptionsObserved?.(configOptions);
+  }
+
   private async applyTurnOverrides(turn?: TurnOptions): Promise<void> {
     if (!turn) return;
     if (turn.model && turn.model !== this.currentModel) {
       await this.setModel(turn.model);
       this.currentModel = turn.model;
     }
-    if (turn.effort && turn.effort !== this.currentEffort && this.configOptionIds.thoughtLevel) {
+    const effortSupported = !this.supportedEfforts || this.supportedEfforts.length === 0 || this.supportedEfforts.includes(turn.effort ?? '');
+    if (turn.effort && turn.effort !== this.currentEffort && this.configOptionIds.thoughtLevel && effortSupported) {
       try {
-        await this.client.request('session/set_config_option', {
+        const reply = await this.client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {
           sessionId: this.sessionId,
           configId: this.configOptionIds.thoughtLevel,
           value: turn.effort,
         }, 10_000);
         this.currentEffort = turn.effort;
+        if (reply?.configOptions?.length) {
+          this.applyObservedConfigOptions(reply.configOptions);
+          this.currentEffort = turn.effort;
+        }
       } catch (err) {
         log.warn('agent', 'acp-set-effort-failed', { backend: this.spec.id, effort: turn.effort, error: sanitizeAcpError(err) });
       }
@@ -345,11 +363,14 @@ export class AcpThread implements AgentThread {
 
   private async setModel(model: string): Promise<void> {
     if (this.configOptionIds.model) {
-      await this.client.request('session/set_config_option', {
+      const reply = await this.client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {
         sessionId: this.sessionId,
         configId: this.configOptionIds.model,
         value: model,
       }, 10_000);
+      if (reply?.configOptions?.length) {
+        this.applyObservedConfigOptions(reply.configOptions);
+      }
       return;
     }
     await this.client.request('session/set_model', {
@@ -379,9 +400,13 @@ export class AcpThread implements AgentThread {
     throw new Error(`${this.spec.displayName} 暂不支持 /compact 手动压缩`);
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
     this.closed = true;
+    this.closing ??= this.closeInternal();
+    return this.closing;
+  }
+
+  private async closeInternal(): Promise<void> {
     if (!this.client.exited && this.client.agentCapabilities.sessionCapabilities?.close) {
       await this.client.request('session/close', { sessionId: this.sessionId }, 3_000).catch(() => undefined);
     }

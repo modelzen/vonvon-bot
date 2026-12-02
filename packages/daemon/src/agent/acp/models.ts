@@ -1,11 +1,12 @@
 import { homedir } from 'node:os';
 import { log } from '../../core/logger';
 import { binChildEnv } from '../../platform/tool-path';
+import { JsonRpcError } from '../../provider/transport/jsonrpc';
 import { runSetupChild } from '../codex-appserver/managed-install';
 import type { ModelInfo, ReasoningEffort } from '../types';
 import { AcpClient, denyAllPermissionOutcome } from './client';
 import { fileFingerprint } from './locate';
-import type { AcpConfigOption, AcpProviderSpec, AcpSessionNewResult } from './types';
+import type { AcpConfigOption, AcpConfigOptionEntry, AcpProviderSpec, AcpSessionNewResult } from './types';
 
 const DISCOVERY_TIMEOUT_MS = 25_000;
 const RETRY_DELAY_MS = 600;
@@ -16,6 +17,8 @@ export interface AcpCatalogState {
     model?: string;
     thoughtLevel?: string;
   };
+  supportedEfforts?: ReasoningEffort[];
+  currentThoughtLevel?: ReasoningEffort;
   authError?: string;
 }
 
@@ -54,6 +57,46 @@ function findConfigOption(options: readonly AcpConfigOption[] | undefined, categ
     ?? options.find(opt => fallbackIds.includes(opt.id));
 }
 
+interface FlattenedConfigOption {
+  value: string;
+  name?: string;
+  description?: string;
+  groupId?: string;
+  groupName?: string;
+}
+
+/** Flatten both flat (`SessionConfigSelectOption[]`) and grouped (`SessionConfigSelectGroup[]`) ACP config options. */
+function flattenConfigOptions(entries?: readonly AcpConfigOptionEntry[]): FlattenedConfigOption[] {
+  if (!entries?.length) return [];
+  const out: FlattenedConfigOption[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    if ('options' in entry && Array.isArray(entry.options)) {
+      const groupId = typeof entry.group === 'string' ? entry.group.trim() : undefined;
+      const groupName = typeof entry.name === 'string' ? entry.name.trim() : undefined;
+      for (const child of entry.options) {
+        if (!child || typeof child !== 'object' || typeof child.value !== 'string') continue;
+        out.push({
+          value: child.value,
+          name: child.name,
+          description: child.description,
+          groupId,
+          groupName,
+        });
+      }
+      continue;
+    }
+    if ('value' in entry && typeof entry.value === 'string') {
+      out.push({
+        value: entry.value,
+        name: entry.name,
+        description: entry.description,
+      });
+    }
+  }
+  return out;
+}
+
 /** Extract normalized Vonvon ModelInfo[] from ACP session/new configOptions or legacy models payload. */
 export function extractAcpModels(
   session: Pick<AcpSessionNewResult, 'configOptions' | 'models'>,
@@ -62,19 +105,21 @@ export function extractAcpModels(
   const modelOpt = findConfigOption(session.configOptions, 'model', ['model', 'models']);
   const thoughtOpt = findConfigOption(session.configOptions, 'thought_level', ['thought_level', 'reasoning_effort', 'effort', 'thinking']);
 
-  const supportedEfforts = (thoughtOpt?.options ?? [])
+  const flattenedEfforts = flattenConfigOptions(thoughtOpt?.options);
+  const supportedEfforts = flattenedEfforts
     .map(opt => opt.value)
     .filter(validEffort);
-  const defaultEffort: ReasoningEffort = validEffort(thoughtOpt?.currentValue)
-    ? thoughtOpt.currentValue
-    : (supportedEfforts.includes('medium') ? 'medium' : supportedEfforts[0] ?? 'medium');
+  const currentThoughtLevel = validEffort(thoughtOpt?.currentValue) ? thoughtOpt.currentValue : undefined;
+  const defaultEffort: ReasoningEffort = currentThoughtLevel
+    ?? (supportedEfforts.includes('medium') ? 'medium' : supportedEfforts[0] ?? 'medium');
 
   const models: ModelInfo[] = [];
-  if (modelOpt?.options?.length) {
-    const currentId = modelOpt.currentValue;
-    for (let i = 0; i < modelOpt.options.length; i++) {
-      const opt = modelOpt.options[i]!;
-      const id = opt.value?.trim();
+  const flattenedModels = flattenConfigOptions(modelOpt?.options);
+  if (flattenedModels.length) {
+    const currentId = modelOpt?.currentValue;
+    for (let i = 0; i < flattenedModels.length; i++) {
+      const opt = flattenedModels[i]!;
+      const id = opt.value.trim();
       if (!id) continue;
       models.push({
         id,
@@ -84,7 +129,7 @@ export function extractAcpModels(
         defaultEffort,
         isDefault: currentId ? id === currentId : i === 0,
         hidden: false,
-        vendor: inferModelVendor(id, fallbackVendor),
+        vendor: inferModelVendor(id, opt.groupName || opt.groupId || fallbackVendor),
       });
     }
   } else if (session.models?.availableModels?.length) {
@@ -116,14 +161,28 @@ export function extractAcpModels(
       ...(modelOpt?.id ? { model: modelOpt.id } : {}),
       ...(thoughtOpt?.id ? { thoughtLevel: thoughtOpt.id } : {}),
     },
+    supportedEfforts,
+    ...(currentThoughtLevel ? { currentThoughtLevel } : {}),
   };
 }
 
-function isAuthErrorText(message: string): boolean {
-  return /401|unauthor|not.?logged.?in|login|sign.?in|authenticate|credential|api.?key|token.*(expired|invalid|missing)/i.test(message);
+function jsonRpcErrorCode(error: unknown): number | undefined {
+  if (error instanceof JsonRpcError) return error.code;
+  if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'number') {
+    return (error as { code: number }).code;
+  }
+  return undefined;
 }
 
-function isTransientInternalError(message: string): boolean {
+function isAuthError(error: unknown, message: string): boolean {
+  const code = jsonRpcErrorCode(error);
+  if (code === -32000 || code === 401) return true;
+  return /401|unauthor|not.?logged.?in|login|sign.?in|authenticat|auth.?required|credential|api.?key|token.*(expired|invalid|missing)/i.test(message);
+}
+
+function isTransientInternalError(error: unknown, message: string): boolean {
+  const code = jsonRpcErrorCode(error);
+  if (code === -32603) return true;
   return /-32603|internal error|still starting|initializing/i.test(message);
 }
 
@@ -153,7 +212,7 @@ export function publicAcpError(
 ): string {
   if (error instanceof AcpPublicError) return error.message;
   const diag = sanitizeAcpError(error, stderr);
-  if (isAuthErrorText(diag)) return spec.authHint;
+  if (isAuthError(error, diag)) return spec.authHint;
   if (/timed?\s*out/i.test(diag)) return `连接 ${spec.displayName} 超时，请稍后重试。`;
   if (/ENOENT|EACCES|EPERM|\bspawn\b/i.test(diag)) {
     return `无法启动 ${spec.displayName} 可执行文件，请检查 Provider 路径设置。`;
@@ -224,11 +283,11 @@ export async function discoverAcpModels(
       lastError = error;
       lastStderr = client.recentStderr();
       const diag = sanitizeAcpError(error, lastStderr);
-      if (isAuthErrorText(diag)) {
-        log.warn('agent', 'acp-discovery-auth-error', { backend: spec.id, error: diag });
+      if (isAuthError(error, diag)) {
+        log.warn('agent', 'acp-discovery-auth-error', { backend: spec.id, error: diag, code: jsonRpcErrorCode(error) });
         return { models: [], configOptionIds: {}, authError: spec.authHint };
       }
-      if (attempt + 1 < maxAttempts && isTransientInternalError(diag)) {
+      if (attempt + 1 < maxAttempts && isTransientInternalError(error, diag)) {
         await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS * (attempt + 1)));
         continue;
       }

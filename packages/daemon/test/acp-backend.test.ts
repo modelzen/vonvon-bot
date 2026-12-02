@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { discoverProviderModels } from '../src/admin/model-catalog';
 import { AcpAgentBackend, clearAcpBackendCaches } from '../src/agent/acp/backend';
+import { allowOncePermissionOutcome } from '../src/agent/acp/client';
+import { parseAcpVersion } from '../src/agent/acp/locate';
 import { ANTIGRAVITY_ACP_SPEC, OPENCODE_ACP_SPEC } from '../src/agent/acp/presets';
 import { readProviderBin, readServiceCodexBin, saveProviderBins, saveServiceCodexBin } from '../src/service/codex-bin';
 import { writeNodeExecutable } from './helpers/node-executable';
@@ -16,7 +18,11 @@ const record = (entry) => {
   if (logFile) fs.appendFileSync(logFile, JSON.stringify({ argv: process.argv.slice(2), ...entry }) + '\n');
 };
 if (process.argv.includes('--version')) {
-  console.log('mock-acp 1.5.22');
+  if (process.env.MOCK_ACP_VERSION_STDOUT !== undefined) {
+    process.stdout.write(process.env.MOCK_ACP_VERSION_STDOUT);
+  } else {
+    console.log('mock-acp 1.5.22');
+  }
   process.exit(0);
 }
 if (process.argv.includes('models')) {
@@ -49,19 +55,82 @@ rl.on('line', (line) => {
     });
   }
   if (msg.method === 'session/new') {
+    if (process.env.MOCK_ACP_FAIL_ONCE_FILE && fs.existsSync(process.env.MOCK_ACP_FAIL_ONCE_FILE)) {
+      fs.unlinkSync(process.env.MOCK_ACP_FAIL_ONCE_FILE);
+      const errMsg = process.env.MOCK_ACP_FAIL_ONCE_MSG || 'Internal error: still starting';
+      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: errMsg } });
+    }
     if (failOnce) {
       failOnce = false;
-      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'Internal error: still starting' } });
+      const errMsg = process.env.MOCK_ACP_FAIL_ONCE_MSG || 'Internal error: still starting';
+      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: errMsg } });
     }
     if (process.env.MOCK_ACP_AUTH_ERR === '1') {
       process.stderr.write('SENSITIVE_STDERR /Users/secret/token=sk-live-99999\n');
       return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: 'Unauthorized: leaked-secret-token-xyz /Users/private/key.pem' } });
+    }
+    if (process.env.MOCK_ACP_AGY_AUTH_REQUIRED === '1') {
+      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Authentication required' } });
     }
     if (process.env.MOCK_ACP_RAW_ERR === '1') {
       process.stderr.write('FATAL /Users/secret/internal.sock bearer=tok_secret_abc\n');
       return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32099, message: 'Arbitrary backend crash at /Users/secret/private-repo with sk-raw-12345' } });
     }
     const sessionId = 'acp-sess-' + (++nextSession);
+    if (process.env.MOCK_ACP_GROUPED_MODELS === '1') {
+      return send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          sessionId,
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'deepseek-official/deepseek-v4',
+              options: [
+                {
+                  group: 'deepseek-official',
+                  name: 'DeepSeek',
+                  options: [
+                    { value: 'deepseek-official/deepseek-v4', name: 'DeepSeek V4', description: 'Reasoning' },
+                  ],
+                },
+                {
+                  group: 'openai',
+                  name: 'OpenAI',
+                  options: [
+                    { value: 'openai/gpt-5', name: 'GPT-5', description: 'Flagship' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+    }
+    if (process.env.MOCK_ACP_DYNAMIC_EFFORT === '1') {
+      return send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          sessionId,
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'base-fast',
+              options: [
+                { value: 'base-fast', name: 'Base Fast' },
+                { value: 'reasoner-pro', name: 'Reasoner Pro' },
+              ],
+            },
+          ],
+        },
+      });
+    }
     const useEmpty = process.env.MOCK_ACP_EMPTY_MODELS === '1';
     return send({
       jsonrpc: '2.0',
@@ -93,13 +162,85 @@ rl.on('line', (line) => {
       },
     });
   }
-  if (msg.method === 'session/set_config_option' || msg.method === 'session/set_model' || msg.method === 'session/close' || msg.method === 'session/delete') {
+  if (msg.method === 'session/load') {
+    if (process.env.MOCK_ACP_DYNAMIC_EFFORT === '1') {
+      return send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'base-fast',
+              options: [
+                { value: 'base-fast', name: 'Base Fast' },
+                { value: 'reasoner-pro', name: 'Reasoner Pro' },
+              ],
+            },
+          ],
+        },
+      });
+    }
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/set_config_option') {
+    if (process.env.MOCK_ACP_DYNAMIC_EFFORT === '1' && msg.params?.configId === 'model') {
+      const nextModel = msg.params.value;
+      const options = [
+        {
+          id: 'model',
+          category: 'model',
+          type: 'select',
+          currentValue: nextModel,
+          options: [
+            { value: 'base-fast', name: 'Base Fast' },
+            { value: 'reasoner-pro', name: 'Reasoner Pro' },
+          ],
+        },
+      ];
+      if (nextModel === 'reasoner-pro') {
+        options.push({
+          id: 'thought_level',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: 'medium',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+          ],
+        });
+      }
+      return send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: options } });
+    }
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/close') {
+    const delayMs = Number(process.env.MOCK_ACP_CLOSE_DELAY_MS || '0');
+    if (delayMs > 0) {
+      setTimeout(() => {
+        record({ closedAfterDelay: true });
+        send({ jsonrpc: '2.0', id: msg.id, result: {} });
+      }, delayMs);
+      return;
+    }
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/set_model' || msg.method === 'session/delete') {
     return send({ jsonrpc: '2.0', id: msg.id, result: {} });
   }
   if (msg.method === 'session/prompt') {
     const sid = msg.params.sessionId;
     const text = (msg.params.prompt || []).map(p => p.text || '').join('\n');
-    // Ask client for permission first to verify allow_once (interactive) vs reject_once (judge).
+    const permOptions = process.env.MOCK_ACP_ALLOW_ALWAYS_ONLY === '1'
+      ? [{ optionId: 'opt-allow-always', kind: 'allow_always', name: 'Allow always' }]
+      : [
+          { optionId: 'opt-allow-once', kind: 'allow_once', name: 'Allow once' },
+          { optionId: 'opt-allow-always', kind: 'allow_always', name: 'Allow always' },
+          { optionId: 'opt-reject-once', kind: 'reject_once', name: 'Reject once' },
+        ];
     const permId = 'perm-' + sid;
     send({
       jsonrpc: '2.0',
@@ -108,14 +249,9 @@ rl.on('line', (line) => {
       params: {
         sessionId: sid,
         toolCall: { toolCallId: 'tc-1', title: 'Run shell', kind: 'execute' },
-        options: [
-          { optionId: 'opt-allow-once', kind: 'allow_once', name: 'Allow once' },
-          { optionId: 'opt-allow-always', kind: 'allow_always', name: 'Allow always' },
-          { optionId: 'opt-reject-once', kind: 'reject_once', name: 'Reject once' },
-        ],
+        options: permOptions,
       },
     });
-    // Wait for permission reply stored on next line? In mock, emit reply on permission response below.
     global.__pendingPrompt = { id: msg.id, sid, text };
     return;
   }
@@ -156,9 +292,17 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     clearAcpBackendCaches();
     delete process.env.MOCK_ACP_LOG;
     delete process.env.MOCK_ACP_FAIL_ONCE;
+    delete process.env.MOCK_ACP_FAIL_ONCE_FILE;
+    delete process.env.MOCK_ACP_FAIL_ONCE_MSG;
     delete process.env.MOCK_ACP_AUTH_ERR;
+    delete process.env.MOCK_ACP_AGY_AUTH_REQUIRED;
     delete process.env.MOCK_ACP_RAW_ERR;
     delete process.env.MOCK_ACP_EMPTY_MODELS;
+    delete process.env.MOCK_ACP_GROUPED_MODELS;
+    delete process.env.MOCK_ACP_DYNAMIC_EFFORT;
+    delete process.env.MOCK_ACP_CLOSE_DELAY_MS;
+    delete process.env.MOCK_ACP_ALLOW_ALWAYS_ONLY;
+    delete process.env.MOCK_ACP_VERSION_STDOUT;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -177,7 +321,7 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     });
     const probe = await backend.doctor({ force: true });
     expect(probe.ok).toBe(true);
-    expect(probe.version).toBe('mock-acp 1.5.22');
+    expect(probe.version).toBe('1.5.22');
 
     const models = await backend.listModels({ refresh: true });
     expect(models.map(m => m.id)).toEqual(['gemini-4-neon', 'gemini-4-flash']);
@@ -293,5 +437,132 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     expect(raw.version).toBe(1);
     expect(raw.codexBin).toBeNull();
     writeFileSync(join(dir, 'touch'), '');
+  });
+
+  it('extracts grouped ACP configOptions model lists and applies newly available thought_level after model switch', async () => {
+    process.env.MOCK_ACP_GROUPED_MODELS = '1';
+    const backend = new AcpAgentBackend(ANTIGRAVITY_ACP_SPEC, {
+      resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
+    });
+    const grouped = await backend.listModels({ refresh: true });
+    expect(grouped.map(m => m.id)).toEqual(['deepseek-official/deepseek-v4', 'openai/gpt-5']);
+    expect(grouped.map(m => m.vendor)).toEqual(['DeepSeek', 'OpenAI']);
+    expect(grouped[0]?.isDefault).toBe(true);
+
+    // Dynamic thought_level appearing on startThread, resumeThread, and turn-level model switch:
+    delete process.env.MOCK_ACP_GROUPED_MODELS;
+    process.env.MOCK_ACP_DYNAMIC_EFFORT = '1';
+    process.env.MOCK_ACP_LOG = logFile;
+    clearAcpBackendCaches();
+
+    const started = await backend.startThread({ cwd: dir, mode: 'full', model: 'reasoner-pro', effort: 'high' });
+    await started.close();
+    const startSetCalls = readLog()
+      .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
+      .filter(m => m?.method === 'session/set_config_option')
+      .map(m => `${m!.params?.configId}=${m!.params?.value}`);
+    expect(startSetCalls).toEqual(['model=reasoner-pro', 'thought_level=high']);
+
+    writeFileSync(logFile, '');
+    const resumed = await backend.resumeThread({ cwd: dir, mode: 'full', sessionId: 'acp-sess-1', model: 'reasoner-pro', effort: 'high' });
+    // Now switch to base-fast (no effort) and back to reasoner-pro with effort=high on a turn:
+    for await (const _e of resumed.runStreamed({ text: 'turn 1' }, { model: 'base-fast', effort: 'high' }).events) { /* drain */ }
+    for await (const _e of resumed.runStreamed({ text: 'turn 2' }, { model: 'reasoner-pro', effort: 'high' }).events) { /* drain */ }
+    await resumed.close();
+    const resumeAndTurnCalls = readLog()
+      .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
+      .filter(m => m?.method === 'session/set_config_option')
+      .map(m => `${m!.params?.configId}=${m!.params?.value}`);
+    expect(resumeAndTurnCalls).toEqual([
+      'model=reasoner-pro',
+      'thought_level=high',
+      'model=base-fast',
+      'model=reasoner-pro',
+      'thought_level=high',
+    ]);
+  });
+
+  it('retries numeric JSON-RPC -32603 without code text and classifies ACP -32000 Authentication required cleanly', async () => {
+    process.env.MOCK_ACP_LOG = logFile;
+    const marker = join(dir, 'fail-once.marker');
+    writeFileSync(marker, '1');
+    process.env.MOCK_ACP_FAIL_ONCE_FILE = marker;
+    process.env.MOCK_ACP_FAIL_ONCE_MSG = 'transient startup hiccup';
+    const openCode = new AcpAgentBackend(OPENCODE_ACP_SPEC, {
+      resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
+    });
+    const models = await openCode.listModels({ refresh: true });
+    expect(models.map(m => m.id)).toEqual(['gemini-4-neon', 'gemini-4-flash']);
+    const sessionNewCount = readLog()
+      .map(e => (e.incoming as { method?: string } | undefined)?.method)
+      .filter(m => m === 'session/new').length;
+    expect(sessionNewCount).toBe(2);
+
+    // Real Antigravity 1.5.22 unauthenticated payload: { code: -32000, message: "Authentication required" }
+    delete process.env.MOCK_ACP_FAIL_ONCE;
+    delete process.env.MOCK_ACP_FAIL_ONCE_FILE;
+    delete process.env.MOCK_ACP_FAIL_ONCE_MSG;
+    process.env.MOCK_ACP_AGY_AUTH_REQUIRED = '1';
+    const agy = new AcpAgentBackend(ANTIGRAVITY_ACP_SPEC, {
+      resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
+    });
+    const discovered = await discoverProviderModels('antigravity-acp', () => agy, true);
+    expect(discovered.models).toEqual([]);
+    expect(discovered.message).toBe(ANTIGRAVITY_ACP_SPEC.authHint);
+    const login = await agy.loginStatus({ refresh: true });
+    expect(login).toEqual({ state: 'signedOut', message: ANTIGRAVITY_ACP_SPEC.authHint });
+  });
+
+  it('cancels instead of selecting allow_always when provider does not offer allow_once', async () => {
+    expect(allowOncePermissionOutcome({
+      options: [{ optionId: 'opt-allow-always', kind: 'allow_always', name: 'Allow always' }],
+    })).toEqual({ outcome: 'cancelled' });
+
+    process.env.MOCK_ACP_LOG = logFile;
+    process.env.MOCK_ACP_ALLOW_ALWAYS_ONLY = '1';
+    const backend = new AcpAgentBackend(ANTIGRAVITY_ACP_SPEC, {
+      resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
+    });
+    const thread = await backend.startThread({ cwd: dir, mode: 'full' });
+    try {
+      for await (const _e of thread.runStreamed({ text: 'check perm' }).events) { /* drain */ }
+      const perm = readLog().find(e => e.permissionAnswer);
+      expect(perm?.permissionAnswer).toEqual({ outcome: { outcome: 'cancelled' } });
+    } finally {
+      await thread.close();
+    }
+  });
+
+  it('extracts only controlled version tokens and ignores diagnostic lines from --version', async () => {
+    expect(parseAcpVersion('WARN: config deprecated\nmock-acp 1.5.22\n')).toBe('1.5.22');
+    expect(parseAcpVersion('1.5.22\n')).toBe('1.5.22');
+    expect(parseAcpVersion('dsh v0.2.1-rc.2 (darwin-arm64)\n')).toBe('0.2.1-rc.2');
+    expect(parseAcpVersion('WARN: failed connecting to 127.0.0.1:8080\n')).toBeNull();
+    expect(parseAcpVersion('Config notice: missing /Users/secret/settings.json\n')).toBeNull();
+
+    const backend = new AcpAgentBackend(ANTIGRAVITY_ACP_SPEC, {
+      resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
+    });
+    process.env.MOCK_ACP_VERSION_STDOUT = 'INFO: migrating cache at /Users/secret/cache\nmock-acp 1.5.22\n';
+    expect((await backend.doctor({ force: true })).version).toBe('1.5.22');
+
+    process.env.MOCK_ACP_VERSION_STDOUT = 'Config notice: missing /Users/secret/settings.json\n';
+    expect((await backend.doctor({ force: true })).version).toBeNull();
+  });
+
+  it('shares a single close promise across concurrent AcpThread.close() calls', async () => {
+    process.env.MOCK_ACP_LOG = logFile;
+    process.env.MOCK_ACP_CLOSE_DELAY_MS = '150';
+    const backend = new AcpAgentBackend(ANTIGRAVITY_ACP_SPEC, {
+      resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
+    });
+    const thread = await backend.startThread({ cwd: dir, mode: 'full' });
+    const start = Date.now();
+    let secondResolvedAt = 0;
+    const first = thread.close();
+    const second = thread.close().then(() => { secondResolvedAt = Date.now() - start; });
+    await Promise.all([first, second]);
+    expect(secondResolvedAt).toBeGreaterThanOrEqual(120);
+    expect(readLog().some(e => e.closedAfterDelay === true)).toBe(true);
   });
 });

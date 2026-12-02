@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:f
 import { homedir } from 'node:os';
 import { delimiter, extname, join } from 'node:path';
 import { paths } from '../../config/paths';
+import { log } from '../../core/logger';
 import { binChildEnv, toolDirectories } from '../../platform/tool-path';
 import { readProviderBin } from '../../service/codex-bin';
 import { runSetupChild } from '../codex-appserver/managed-install';
@@ -145,6 +146,22 @@ export async function acpVersionAsync(
   return pending;
 }
 
+const DIAGNOSTIC_LINE = /^(?:\[|\d{4}-\d{2}-\d{2}[T ]|(?:warn(?:ing)?|err(?:or)?|info|debug|trace|notice|fatal|hint)\b[:\s-])/i;
+const CLEAN_VERSION_LINE = /^(?:[A-Za-z0-9@/_.-]+(?:\s+[A-Za-z0-9@/_.-]+){0,2}\s+)?(?:version[:\s]+)?v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)(?:\s+\([^)\r\n]{1,48}\))?$/i;
+
+/** Extract a controlled semver version token from `--version` stdout; ignore diagnostic lines. */
+export function parseAcpVersion(raw: string): string | null {
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.length > 160 || DIAGNOSTIC_LINE.test(line)) continue;
+    // Reject IPv4 addresses or quad-dotted strings like 127.0.0.1
+    if (/\b\d+\.\d+\.\d+\.\d+\b/.test(line)) continue;
+    const match = CLEAN_VERSION_LINE.exec(line);
+    if (match?.[1]) return match[1].slice(0, 64);
+  }
+  return null;
+}
+
 async function probeAcpVersion(
   bin: string,
   versionArgs: readonly string[],
@@ -158,8 +175,10 @@ async function probeAcpVersion(
       signal: new AbortController().signal,
       timeoutMs: IS_WIN ? 15_000 : 4_000,
     });
-    const firstLine = raw.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? null;
-    out = firstLine ? firstLine.slice(0, 120) : null;
+    out = parseAcpVersion(raw);
+    if (out === null && raw.trim()) {
+      log.warn('agent', 'acp-version-unparseable', { bin, output: raw.trim().replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 160) });
+    }
   } catch (error) {
     if (error instanceof ProviderProcessCleanupError && !(error instanceof ProviderProcessExitError)) throw error;
     out = null;

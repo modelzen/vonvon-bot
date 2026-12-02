@@ -49,6 +49,14 @@ export interface AcpConfigOptionValue {
   description?: string;
 }
 
+export interface AcpConfigOptionGroup {
+  group: string;
+  name?: string;
+  options: AcpConfigOptionValue[];
+}
+
+export type AcpConfigOptionEntry = AcpConfigOptionValue | AcpConfigOptionGroup;
+
 export interface AcpConfigOption {
   id: string;
   name?: string;
@@ -56,7 +64,11 @@ export interface AcpConfigOption {
   category?: string;
   type?: string;
   currentValue?: string;
-  options?: AcpConfigOptionValue[];
+  options?: AcpConfigOptionEntry[];
+}
+
+export interface AcpSetConfigOptionResult {
+  configOptions?: AcpConfigOption[];
 }
 
 export interface AcpAvailableModel {
