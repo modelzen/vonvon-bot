@@ -148,21 +148,6 @@ async function prepareToollessLaunch(
       };
     }
 
-    if (policy === 'opencode-deny-all-env') {
-      return {
-        scratchDir,
-        args: [...spec.acpArgs],
-        env: {
-          ...(spec.extraEnv ?? {}),
-          OPENCODE_PERMISSION: '{"*":"deny"}',
-          OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: { '*': 'deny' } }),
-          OPENCODE_DISABLE_DEFAULT_PLUGINS: 'true',
-          OPENCODE_DISABLE_CLAUDE_CODE: 'true',
-          OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: 'true',
-        },
-      };
-    }
-
     const exhaustive: never = policy;
     throw new JudgeCallError('unavailable', `${spec.displayName} 暂不支持无工具策略 ${String(exhaustive)}`, false);
   } catch (error) {

@@ -147,8 +147,7 @@ export interface AcpSessionUpdateParams {
  * any ACP spec without `toollessPolicy` MUST fail closed.
  */
 export type AcpToollessPolicy =
-  | 'antigravity-pre-tool-deny-hook'
-  | 'opencode-deny-all-env';
+  | 'antigravity-pre-tool-deny-hook';
 
 export interface AcpProviderSpec {
   /** Backend id registered in BACKEND_CATALOG & REGISTRY (e.g. `antigravity-acp`). */

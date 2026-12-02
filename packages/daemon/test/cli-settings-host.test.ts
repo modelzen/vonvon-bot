@@ -74,7 +74,7 @@ it('settings set --host saves with the section revision; the host schema checks 
   expect(h.send).toHaveBeenLastCalledWith({ type: 'save', edit: { scope: { kind: 'host' }, section: 'execution', revision: 'r0', patch: { codexBin: null } } });
 
   expect(parseAssignments('host', ['judge.defaultProvider=typesafe'])).toEqual({ section: 'judge', patch: { defaultProvider: 'typesafe' } });
-  expect(() => parseAssignments('host', ['judge.defaultProvider=nope'])).toThrow('judge.defaultProvider 只能是 codex-appserver、claude-agent、antigravity-acp、opencode-acp、typesafe');
+  expect(() => parseAssignments('host', ['judge.defaultProvider=nope'])).toThrow('judge.defaultProvider 只能是 codex-appserver、claude-agent、antigravity-acp、typesafe');
   expect(() => parseAssignments('host', ['runtime.fallbackCwd=/x'])).toThrow('没有 runtime 这一节。可以改的有：execution、judge');
   h.send.mockClear();
   expect(await h.failure(runSettingsSet(['judge.defaultProvider=nope'], { host: true }, h.io(true), h.daemon))).toMatchObject({ exitCode: 2, error: { kind: 'bad-args' } });

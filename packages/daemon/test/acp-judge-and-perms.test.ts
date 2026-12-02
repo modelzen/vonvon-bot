@@ -349,52 +349,36 @@ describe('ACP provider-side verifiable tool-less Judge & Title isolation', () =>
     expect(isProcessAlive(spawn.pid as number)).toBe(false);
   });
 
-  it('enforces OpenCode OPENCODE_PERMISSION & OPENCODE_CONFIG_CONTENT deny-all env + isolated scratch dir + sanitized error messages', async () => {
-    const traceFile = join(scratchRoot, 'opencode-trace.jsonl');
+  it('keeps OpenCode fail-closed for Judge & Title (no unverifiable zero-tool isolation) and sanitizes Antigravity judge errors', async () => {
     const userRepoDir = join(scratchRoot, 'user-repo');
     await mkdir(userRepoDir, { recursive: true });
-    const mockBin = await writeMockAcpBinary(scratchRoot, 'mock-opencode', STANDARD_JUDGE_MOCK);
+    const mockBin = await writeMockAcpBinary(scratchRoot, 'mock-agy-leak', STANDARD_JUDGE_MOCK);
 
-    const spec: AcpProviderSpec = {
-      ...OPENCODE_ACP_SPEC,
-      id: 'opencode-acp-test-1',
-      extraEnv: {
-        ...OPENCODE_ACP_SPEC.extraEnv,
-        MOCK_TRACE_FILE: traceFile,
-        MOCK_REQUEST_PERMISSION: '1',
-      },
-    };
-
-    const out = await runAcpJudge(
-      spec,
+    // OpenCode intentionally has no `toollessPolicy` and must fail closed without spawning a process.
+    expect(OPENCODE_ACP_SPEC.toollessPolicy).toBeUndefined();
+    const opencodeBackend = new AcpAgentBackend(OPENCODE_ACP_SPEC, {
+      resolveBinary: () => ({ executable: mockBin, source: 'explicit', candidates: [mockBin] }),
+    });
+    expect(opencodeBackend.judge).toBeUndefined();
+    expect(opencodeBackend.generateSessionTitle).toBeUndefined();
+    const resolveCalled = vi.fn(() => mockBin);
+    await expect(runAcpJudge(
+      OPENCODE_ACP_SPEC,
       {
         cwd: userRepoDir,
-        model: 'model-a',
+        model: 'openai/gpt-5',
         system: 'judge system',
         input: 'hello',
         signal: new AbortController().signal,
       },
-      () => mockBin,
-    );
-    expect(out.text).toBe('{"decision":"main","reason":"denied-tools"}');
-
-    const events = await readTrace(traceFile);
-    const spawn = events.find(e => e.event === 'spawn')!;
-    const env = spawn.env as Record<string, string | null>;
-    expect(env.OPENCODE_PERMISSION).toBe('{"*":"deny"}');
-    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}')).toEqual({ permission: { '*': 'deny' } });
-    expect(env.OPENCODE_DISABLE_DEFAULT_PLUGINS).toBe('true');
-    expect(env.OPENCODE_DISABLE_CLAUDE_CODE).toBe('true');
-    expect(env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS).toBe('true');
-    expect(spawn.cwd).not.toBe(userRepoDir);
-
-    await closeAllAcpJudgeProcesses();
-    expect(existsSync(spawn.cwd as string)).toBe(false);
+      resolveCalled,
+    )).rejects.toMatchObject({ kind: 'unavailable', message: 'OpenCode 暂不支持可验证的无工具隔离模式' });
+    expect(resolveCalled).not.toHaveBeenCalled();
 
     // Raw stderr / host path must NEVER leak into JudgeCallError.message
     const leakSpec: AcpProviderSpec = {
-      ...OPENCODE_ACP_SPEC,
-      id: 'opencode-acp-test-leak',
+      ...ANTIGRAVITY_ACP_SPEC,
+      id: 'antigravity-acp-test-leak',
       extraEnv: { MOCK_FAIL_WITH_LEAK: '1' },
     };
     let caught: unknown;
@@ -508,8 +492,8 @@ describe('ACP provider-side verifiable tool-less Judge & Title isolation', () =>
     const holdFile = join(scratchRoot, 'release-prompt');
     const mockBin = await writeMockAcpBinary(scratchRoot, 'mock-retire-race', STANDARD_JUDGE_MOCK);
     const spec: AcpProviderSpec = {
-      ...OPENCODE_ACP_SPEC,
-      id: 'opencode-acp-retire-race',
+      ...ANTIGRAVITY_ACP_SPEC,
+      id: 'antigravity-acp-retire-race',
       extraEnv: {
         MOCK_TRACE_FILE: traceFile,
         MOCK_HOLD_PROMPT_FILE: holdFile,
@@ -777,6 +761,22 @@ describe('Atomic ACP permission upgrade, Bot ACP titles, and Host default ACP ju
       model: 'gemini-4-neon',
       effort: 'low',
     });
+
+    // OpenCode (no verifiable zero-tool isolation) must be rejected as a Bot title backend
+    const rejectedTitle = await o.save({
+      scope: agentScope,
+      section: 'titles',
+      revision: afterView.sections.titles.revision,
+      patch: {
+        policy: {
+          enabled: true,
+          backend: 'opencode-acp',
+          model: 'openai/gpt-5',
+          effort: 'low',
+        },
+      },
+    });
+    expect(rejectedTitle.kind).toBe('rejected');
   });
 
   it('validates host default ACP judge model requirement and supports snapshotDefaultJudge + freezeGroupJudgeReferences', async () => {

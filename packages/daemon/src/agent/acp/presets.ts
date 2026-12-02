@@ -72,7 +72,9 @@ export const OPENCODE_ACP_SPEC: AcpProviderSpec = {
   binaryNames: ['opencode'],
   envBinVar: 'OPENCODE_BIN',
   acpArgs: ['acp'],
-  toollessPolicy: 'opencode-deny-all-env',
+  // OpenCode merges per-agent permissions after global OPENCODE_PERMISSION and concatenates
+  // user/org plugins & configs, so zero-tool isolation cannot be guaranteed across user configs.
+  // Keep `toollessPolicy` unset so Judge & Session Title remain fail-closed unavailable.
   versionArgs: ['--version'],
   extraEnv: {
     OPENCODE_CLIENT: 'acp',
@@ -87,7 +89,7 @@ export const OPENCODE_ACP_SPEC: AcpProviderSpec = {
   authHint: '请先在终端运行 `opencode auth login` 或配置 `~/.config/opencode/opencode.json`，再回来重新检测。',
   authCmd: 'opencode auth login',
   blurb: '通过 ACP 接入 OpenCode（镜像 opencode.json 全部模型；仅开放完全访问权限）',
-  judgeNote: 'OpenCode 判断时通过独立 ACP 空会话运行，不加载群聊历史并拒绝所有工具调用。',
+  judgeNote: 'OpenCode 暂不支持可验证的无工具隔离模式，智能群决策与会话标题请选用其他支持的 Provider。',
   extraSearchDirs(home, env) {
     const dirs = [
       join(home, '.opencode', 'bin'),

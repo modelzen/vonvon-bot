@@ -157,6 +157,7 @@ describe('judge settings: checks (design 2.4)', () => {
     [{ kind: 'llm', model: 'two words', custom: true }, '模型 ID 不能包含空格、换行、反引号或尖括号。'],
     [{ kind: 'llm', backend: 'claude-agent', model: 'haiku', effort: 'ultra', custom: true }, '当前后端不支持这个推理强度'],
     [{ kind: 'llm', backend: 'gemini', model: 'x', custom: true }, '未知后端'],
+    [{ kind: 'llm', backend: 'opencode-acp', model: 'openai/gpt-5', custom: true }, 'OpenCode 暂不支持作为决策判断模型'],
     [{ kind: 'decision', provider: 'Type Safe', model: 'jev-latest' }, '决策模型的 provider 只能是小写字母、数字和 -，40 个字以内'],
     [{ kind: 'decision', provider: 'typesafe', model: 'jev <latest>' }, '模型 ID 不能包含空格、换行、反引号或尖括号。'],
     [{ kind: 'decision', provider: 'openai', model: 'x' }, `没有 openai 这家决策模型，现在有：${decisionProviders().map(p=>`${p.displayName}（${p.id}）`).join('、')}`],
@@ -277,7 +278,6 @@ describe('judge settings: the view', () => {
       'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
       'claude-agent': { model: 'haiku', source: 'default' },
       'antigravity-acp': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
-      'opencode-acp': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
     });
 
     await save(agent, { kind: 'llm', backend: 'claude-agent', model: 'sonnet' });
@@ -288,7 +288,6 @@ describe('judge settings: the view', () => {
       'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
       'claude-agent': { model: 'sonnet', source: 'bot' },
       'antigravity-acp': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
-      'opencode-acp': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
     });
     // a Codex group: the bot's Claude model does not apply
     let p = await o.read(project) as ProjectSettingsView;
@@ -310,7 +309,6 @@ describe('judge settings: the view', () => {
       'codex-appserver': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
       'claude-agent': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
       'antigravity-acp': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
-      'opencode-acp': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
     });
     expect((await o.read(project) as ProjectSettingsView).sections.judge.effective.selection).toEqual(JEV);
     await save(project, { kind: 'llm', model: 'gpt-6-luna' });
@@ -426,14 +424,13 @@ describe('provider-only group settings admission', () => {
       'codex-appserver':{model,provider,source:'bot'},
       'claude-agent':{model,provider,source:'bot'},
       'antigravity-acp':{model,provider,source:'bot'},
-      'opencode-acp':{model,provider,source:'bot'},
     });
     expect(a.smartPrompt).toMatchObject({formatLines:{...DECISION_FORMAT_LINES,mentioned:DECISION_FORMAT_LINES.main}});
     expect(a.smartPrompt).not.toHaveProperty('backendNote');
     const p=await o.read(project) as ProjectSettingsView;
     expect(p.identity.backend).toBe('codex-appserver');
     expect(p.smartPrompt).not.toHaveProperty('backendNote');
-    expect(backendFor.mock.calls.every(([id])=>['codex-appserver','claude-agent','antigravity-acp','opencode-acp'].includes(id))).toBe(true);
+    expect(backendFor.mock.calls.every(([id])=>['codex-appserver','claude-agent','antigravity-acp'].includes(id))).toBe(true);
   });
   it('requires the shared custom endpoint and snapshots only its model and provider',async()=>{
     secrets={'custom-decision-api-key':'fixture-key'};
@@ -502,9 +499,9 @@ describe('judge capability consistency for ACP and non-judge backends', () => {
     expect(preparedAcp.judge).toEqual({ kind: 'llm', backend: 'antigravity-acp', model: 'gemini-4-neon' });
 
     await expect(prepareNewGroupSettings(
-      { backend: 'antigravity-acp', kind: 'smart', judge: { kind: 'llm', backend: 'unverified-acp', model: 'm1' } },
+      { backend: 'antigravity-acp', kind: 'smart', judge: { kind: 'llm', backend: 'opencode-acp', model: 'openai/gpt-5' } },
       { backendFor: id => backends[id] ?? backends['codex-appserver']!, readKey: async id => secrets[id] },
-    )).rejects.toThrow('暂不支持作为决策判断模型');
+    )).rejects.toThrow('OpenCode 暂不支持作为决策判断模型');
 
     // When a Bot's default execution backend is ACP and no bot/group judge override is set,
     // effective judge follows the host default instead of fabricating Codex's gpt-6-luna on antigravity-acp.
@@ -522,11 +519,7 @@ describe('judge capability consistency for ACP and non-judge backends', () => {
       effort: 'low',
       source: 'default',
     });
-    expect(botView.judgeByBackend?.['opencode-acp']).toEqual({
-      model: 'gpt-6-luna',
-      effort: 'low',
-      source: 'default',
-    });
+    expect(botView.judgeByBackend).not.toHaveProperty('opencode-acp');
   });
 
   it('aligns ACP DM settings view and runtime judge() for both custom native and hosted API host defaults', async () => {
