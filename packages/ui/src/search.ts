@@ -1,11 +1,11 @@
 import {toolNames} from './management/environmentPresentation';
-import {DECISION_API_PROVIDERS, decisionApiProviderLabel} from '@vonvon/protocol';
+import {DECISION_API_PROVIDERS, NATIVE_JUDGE_BACKEND_IDS, decisionApiProviderLabel} from '@vonvon/protocol';
 import type {AgentId, DesktopSnapshot, GroupId, MembershipId, ProjectId, ScheduledTaskView} from '@vonvon/protocol';
 import type {CollaborationView, Page} from './collaboration-model';
 
 export type Selection = {kind: 'overview'} | {kind: 'agent'; id: AgentId} | {kind: 'group'; id: GroupId} | {kind: 'project'; id: ProjectId} | {kind: 'membership'; id: MembershipId};
 export type DetailPane = {kind: 'overview'} | {kind: 'agent-settings'} | {kind: 'membership-settings'};
-export type SearchReveal = 'machine-advanced' | 'codex' | 'claude' | 'codex-tool' | 'claude-tool' | 'lark-tool' | 'profile-manager' | 'profile-add' | 'profile-create' | 'agent-profile' | 'group-history' | 'dm-response';
+export type SearchReveal = 'machine-advanced' | 'codex' | 'claude' | 'antigravity' | 'opencode' | 'codex-tool' | 'claude-tool' | 'lark-tool' | 'profile-manager' | 'profile-add' | 'profile-create' | 'agent-profile' | 'group-history' | 'dm-response';
 export type Destination = {page: Page; view?: CollaborationView; selection?: Selection; detail?: DetailPane; section?: string; field?: string; reveal?: SearchReveal; guide?: string};
 export type SearchEntry = {id: string; title: string; context: string; aliases: readonly string[]; destination: Destination; kind: 'page' | 'setting' | 'action' | 'item'};
 export const settingAnchor = (title: string) => `setting-${encodeURIComponent(title)}`;
@@ -15,7 +15,7 @@ export const OPEN_SETTING_EVENT = 'vonvon:open-setting';
 export const diagnosticsSection = (agentId: string) => `Bot 状态 ${agentId}`;
 /** Shared model configuration opened from a group's decision Provider. */
 export const decisionProviderSection = (provider?: string) =>
-  provider && ['codex-appserver', 'claude-agent', ...DECISION_API_PROVIDERS].includes(provider) ? `决策配置 ${provider}` : 'Provider 配置';
+  provider && [...NATIVE_JUDGE_BACKEND_IDS, ...DECISION_API_PROVIDERS].includes(provider as never) ? `决策配置 ${provider}` : 'Provider 配置';
 /** Custom connection fields and its key have distinct search anchors. */
 export const decisionKeySection = (provider: string) => provider === 'custom' ? '决策密钥 custom' : decisionProviderSection(provider);
 
@@ -32,7 +32,7 @@ const agentGroups: readonly AgentGroup[] = [
   {title: '语音转文字', fields: [item('飞书语音权限'), item('权限与测试'), item('重新检测'), item('测试语音', [], {field: '测试'})]},
   {title: '云文档评论', fields: [item('评论模型', ['后端', '评论后端', '模型', '执行工具'], {field: '选择评论模型'}), item('评论思考强度', ['推理强度'], {field: '评论模型思考强度', guide: '先选择一个具体模型，再调整思考强度。'})]},
   {title: '评论回复规则', fields: [item('评论规则文本', ['提示词', 'instructions'], {field: '评论回复规则'}), item('保存规则', ['保存评论规则']), item('恢复默认', ['恢复默认评论规则'])]},
-  {title: '新会话标题', aliases: ['会话标题'], fields: [item('标题模型', ['Codex 标题模型', 'Claude 标题模型', '标题后端', '执行工具'], {field: '', guide: '开启会话标题后，选择生成标题的模型。'}), item('用模型生成标题', ['自动生成会话标题'], {field: '自动生成会话标题'}), item('自定义模型 ID', ['标题模型 ID'], {field: '', guide: '开启会话标题，打开模型菜单并选择「自定义模型 ID」。'}), item('推理强度', ['标题推理强度'], {field: '', guide: '选择标题模型后，在旁边调整思考强度。'})]},
+  {title: '新会话标题', aliases: ['会话标题'], fields: [item('标题模型', ['Codex 标题模型', 'Claude 标题模型', 'Antigravity 标题模型', '标题后端', '执行工具'], {field: '', guide: '开启会话标题后，选择生成标题的模型。'}), item('用模型生成标题', ['自动生成会话标题'], {field: '自动生成会话标题'}), item('推理强度', ['标题推理强度'], {field: '', guide: '选择标题模型后，在旁边调整思考强度。'})]},
   {title: '允许的飞书群', fields: [item('群范围'), item('添加群 ID'), item('移除群 ID', [], {field: '', guide: '在允许的飞书群列表中找到要移除的群。'})]},
   {title: '移除 Bot', fields: [item('删除本地 Bot 数据', ['删除机器人'])]},
 ];
@@ -51,7 +51,7 @@ const membershipGroups: readonly Group[] = [
   {title: '权限', aliases: ['工作目录权限', '执行权限'], fields: [item('权限', [], {field: '修改权限'}), item('能挡到什么', [], {field: '修改权限', guide: '点击「修改权限」，可比较各档范围与实际约束。'}), item('自定义权限', ['高级设置', '自定义设置'], {field: '修改权限', guide: '点击「修改权限」，选择「自定义」后调整 Provider 原生字段并保存。'})]},
   {title: '工作区', aliases: ['工作目录', '文件夹', '目录'], fields: [item('工作目录', ['更换目录', '主目录', '其他目录', '添加目录'], {field: '修改工作区'})]},
   {title: '聊天方式', aliases: ['沟通方式', '回复规则'], fields: [item('聊天方式', ['会话方式', '智能模式', '智能开话题'], {field: ''})]},
-  {title: '决策模型', smartOnly: true, aliases: ['判断模型'], fields: [item('决策 Provider', ['判断模型', 'Jev', 'System One', 'TypeSafe', 'OpenRouter', 'Vercel', '自定义接口'], {field: ''}), item('决策 Effort', ['判断的推理强度'], {field: '', guide: '先选择语言模型，再设置 Effort。'}), item('自定义决策模型 ID', ['判断的手填模型 id'], {field: '', guide: '选择语言模型 Provider，再点「自定义模型 ID」。'})]},
+  {title: '决策模型', smartOnly: true, aliases: ['判断模型'], fields: [item('决策 Provider', ['判断模型', 'Jev', 'System One', 'TypeSafe', 'OpenRouter', 'Vercel', '自定义接口'], {field: ''}), item('决策 Effort', ['判断的推理强度'], {field: '', guide: '先选择语言模型，再设置 Effort。'})]},
   {title: '判断规则', smartOnly: true, fields: [item('判断规则', ['什么时候回应', '什么时候不回应', '消息在群主区时', '消息已经在话题里时', '什么时候回复', '什么时候创建新话题', '响应提示词', '新话题提示词'])]},
   {title: '群内响应', ordinaryOnly: true, fields: [item('不 @ 也能发起任务', ['免 @'])]},
   {title: '新消息处理', aliases:['运行中来了消息'], fields: [item('新消息处理', ['运行中来了消息', '运行中收到新消息', '待处理消息策略', '插话', '排队', '立即插话', '排队等待', 'steer', 'queue'])]},
@@ -77,7 +77,7 @@ const globalGroups: readonly {page: Page; section: string; fields: readonly Targ
   {page: 'application', section: '运行后备', fields: [item('未绑定工作目录时的运行后备')]},
   // The section is the page's own name: 本机环境 would be wrong while a remote device is shown (owner 2026-11-02).
   {page: 'environment', section: '工具与连接', fields: [item('重新检测', ['本机环境'])]},
-  ...(['Codex', 'Claude'] as const).map(section => ({page: 'providers' as const, section, fields: ['安装', '更新', '配置', '检查配置', '安装托管副本', '重新安装最新版', '停用托管副本', '安装来源', '安装位置', '当前版本', '托管版本', '最新版本', '授权状态', ...(section === 'Codex' ? ['后端状态', '后端版本'] : ['Claude Agent SDK', '安装后端', '检查后端版本', '更新后端', '卸载后端'])].map(title => item(`${title} ${section}`, [title, ...(formerly[title] ? [formerly[title]] : [])], {field: '', reveal: section === 'Codex' ? 'codex' : 'claude', guide: '在 Provider 详情查看状态和可用操作。'}))})),
+  ...(['Codex', 'Claude', 'Antigravity', 'OpenCode'] as const).map(section => ({page: 'providers' as const, section, fields: ['安装', '更新', '配置', '检查配置', '安装来源', '安装位置', '当前版本', '可执行文件路径', ...(section === 'Codex' ? ['安装托管副本', '重新安装最新版', '停用托管副本', '托管版本', '最新版本', '授权状态', '后端状态', '后端版本'] : section === 'Claude' ? ['安装托管副本', '重新安装最新版', '停用托管副本', '托管版本', '最新版本', '授权状态', 'Claude Agent SDK', '安装后端', '检查后端版本', '更新后端', '卸载后端'] : ['ACP', '刷新模型'])].map(title => item(`${title} ${section}`, [title, ...(formerly[title] ? [formerly[title]] : [])], {field: '', reveal: section.toLowerCase() as SearchReveal, guide: '在 Provider 详情查看状态和可用操作。'}))})),
   {page: 'environment', section: toolNames['lark-cli'], fields: ['安装', '更新', '登录', '检查授权', '重新登录', '安装托管副本', '重新安装最新版', '停用托管副本', '安装来源', '安装位置', '当前版本', '托管版本', '最新版本', '授权状态', '当前账号配置'].map(title => item(`${title} 飞书 CLI`, [title, ...(formerly[title] ? [formerly[title]] : [])], {field: title, reveal: 'lark-tool', guide: ['安装来源', '安装位置', '当前版本', '托管版本', '最新版本', '授权状态', '当前账号配置'].includes(title) ? undefined : '此操作是否可用取决于飞书 CLI 的安装与授权状态。'}))},
   {page: 'environment', section: 'MCP', fields: [item('MCP', ['MCP 连接', '连接器'], {field: ''}), item('添加 MCP', [], {field: '添加'}), item('MCP 授权', [], {field: '', guide: '选择连接的「授权」，在终端完成。'}), item('移除 MCP', [], {field: '', guide: '选择连接的「移除」。'})]},
   {page: 'environment', section: '飞书 CLI 账号配置', fields: [item('管理飞书 CLI', ['管理账号配置', '切换账号配置', 'Profile'], {reveal: 'profile-manager'}), item('添加已有应用', ['添加账号配置', '添加 Profile'], {reveal: 'profile-add'}), item('创建新应用', ['创建账号配置', '创建 Profile'], {reveal: 'profile-create'}), ...['账号配置名称', 'App ID', 'App Secret', '平台', '添加后设为当前'].map(title => item(title, ['飞书应用'], {reveal: 'profile-add'})), item('设为当前', ['切换账号配置', '切换飞书 Profile'], {reveal: 'profile-manager'})]},
@@ -106,7 +106,7 @@ export function searchEntries(snapshot: DesktopSnapshot, capabilities: {external
     {id: 'groups', title: '群组', aliases: ['飞书群', '群聊', '已连接飞书群', '群设置'], page: 'collaboration', view: 'groups'},
     {id: 'projects', title: '项目管理', aliases: ['项目', '共享项目'], page: 'collaboration', view: 'projects'},
     {id: 'usage', title: '用量', aliases: ['Codex 用量', '账号', '套餐', '限额', '活动', '热力图', '判断次数', '智能模式'], page: 'usage'},
-    {id: 'providers', title: 'Provider', aliases: ['Codex', 'Claude', '模型来源', '安装', '登录', '授权'], page: 'providers'},
+    {id: 'providers', title: 'Provider', aliases: ['Codex', 'Claude', 'Antigravity', 'OpenCode', 'ACP', '模型来源', '安装', '登录', '授权'], page: 'providers'},
     {id: 'environment', title: '工具', aliases: ['工具与连接', '本机环境', '飞书 CLI', 'MCP'], page: 'environment'},
     {id: 'application', title: '应用与启动', aliases: ['版本', '更新', '后台服务'], page: 'application'},
     {id: 'secrets', title: '决策模型', aliases: ['key', 'API key', 'TypeSafe', 'OpenRouter', 'Vercel', '自定义接口', 'Jev', 'System One', '密钥'], page: 'secrets'},

@@ -1112,7 +1112,7 @@ export function ProjectPanel({
     ...(!partition ? [permission] : []),
     ...((!partition || partition === 'response') && view.identity.kind !== "smart" ? [response] : []),
     ...((!partition || partition === 'response') && !hideJudge && groupJudgeVisible(view) && judge ? [judge] : []),
-    ...((!partition || partition === 'run') && run && view.identity.backend !== "claude-agent" ? [run] : []),
+    ...((!partition || partition === 'run') && run && view.identity.backend === "codex-appserver" ? [run] : []),
   ];
   const repeatedReadonly: ReadonlyMessage[] = [];
   for (const section of visibleSections) {
@@ -1148,7 +1148,7 @@ export function ProjectPanel({
           />
         )}
       </Catalog>
-      <SettingsGroup label="执行后端"><SettingsRow title="执行工具" value={view.identity.backend === "codex-appserver" ? "Codex" : view.identity.backend === "claude-agent" ? "Claude" : view.identity.backend} /></SettingsGroup>
+      <SettingsGroup label="执行后端"><SettingsRow title="执行工具" value={backendLabel(view.identity.backend)} /></SettingsGroup>
       <details className="membership-settings-details"><summary>话题模型</summary><SessionPicker view={view} /></details>
       </>}
       {(!partition || partition === 'permission') && <>
@@ -1210,9 +1210,9 @@ export function ProjectPanel({
       </Catalog>}
       </>}
       {(!partition || partition === 'run') && <>
-      {run && (view.identity.backend === "claude-agent"
+      {run && (view.identity.backend !== "codex-appserver"
         ? <SettingsGroup id={settingAnchor("新消息处理")} label="新消息处理">
-          <SettingsRow title="新消息处理" value="排队等待" description="Bot 正在执行任务时，新消息会排队等待。Claude 暂不支持立即插话。" />
+          <SettingsRow title="新消息处理" value="排队等待" description={`Bot 正在执行任务时，新消息会排队等待。${backendLabel(view.identity.backend)} 暂不支持立即插话。`} />
         </SettingsGroup>
         : <Editor title="新消息处理" section={run}
           save={(draft, revision) => save("run", draft, revision)}

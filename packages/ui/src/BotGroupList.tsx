@@ -5,6 +5,7 @@ import {GroupAvatar} from './GroupAvatar';
 import {JoinGroupButton} from './JoinGroupButton';
 import {newTag} from './new-counts';
 import {SettingsGroup, SettingsRow} from './reference/components/system-settings';
+import {ProviderIcon} from './settings/ProviderBadge';
 import './bot-group-list.css';
 
 type Status = {label: string; tone: 'warning' | 'neutral' | 'success'};
@@ -76,7 +77,7 @@ export function BotGroupList({snapshot, agent, busy, status, onJoin, onMembershi
       {dm.exception && <span className="bot-group-list__status" data-tone={dm.tone}>{dm.exception}</span>}
       {newTag(dmNew) && <span className="bot-group-list__status" data-tone="neutral">{newTag(dmNew)}</span>}
     </span>
-    <span className="bot-group-list__provider" title={dm.provider}>{dm.icon && <img src={dm.icon} alt=""/>}<span>{dm.provider}</span></span>
+    <span className="bot-group-list__provider" title={dm.provider}><ProviderIcon provider={agent.dm.backend} size={13}/><span>{dm.provider}</span></span>
     <span className="bot-group-list__mode">{dmMode}</span>
     <ChevronRight className="bot-group-list__chevron" size={14} aria-hidden="true"/>
   </button>;
@@ -91,7 +92,7 @@ export function BotGroupList({snapshot, agent, busy, status, onJoin, onMembershi
       {members.map(member => {
         const group = groups.get(member.groupId);
         if (!group) return null;
-        const {provider, icon} = providerOf(member.backend);
+        const {provider} = providerOf(member.backend);
         const mode = modeOf(member);
         const rowStatus = rowStatusOf(member, status, '本群已停用');
         const exception = rowStatus.tone !== 'success' ? rowStatus.label : undefined;
@@ -107,7 +108,7 @@ export function BotGroupList({snapshot, agent, busy, status, onJoin, onMembershi
             <GroupAvatar group={group}/><strong title={group.name}>{group.name}</strong>
             {exception && <span className="bot-group-list__status" data-tone={rowStatus.tone}>{exception}</span>}
           </span>
-          <span className="bot-group-list__provider" title={provider}>{icon && <img src={icon} alt=""/>}<span>{provider}</span></span>
+          <span className="bot-group-list__provider" title={provider}><ProviderIcon provider={member.backend} size={13}/><span>{provider}</span></span>
           <span className="bot-group-list__mode">{mode}</span>
           <ChevronRight className="bot-group-list__chevron" size={14} aria-hidden="true"/>
         </button>;

@@ -15,7 +15,7 @@
 .bot-group-list__row[data-unavailable] .bot-group-list__identity strong { color: var(--color-text-tertiary); }
 .bot-group-list__provider { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--color-text-secondary); }
 .bot-group-list__provider > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-group-list__provider img { width: 13px; height: 13px; object-fit: contain; flex: none; }
+.bot-group-list__provider img, .bot-group-list__provider svg { width: 13px; height: 13px; object-fit: contain; flex: none; }
 .bot-group-list__mode { font-size: 12px; color: var(--color-text-secondary); white-space: nowrap; }
 .bot-group-list__chevron { color: var(--color-text-tertiary); opacity: .65; }
 .bot-group-list__status { font-size: 11px; color: var(--color-text-secondary); white-space: nowrap; flex: none; }

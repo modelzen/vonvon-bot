@@ -244,10 +244,8 @@ test('smart-only settings are indexed only for smart groups, alongside the mode 
   assert.equal(findEntries(entries, '智能模式').find(entry => entry.title === '聊天方式')?.destination.section, '聊天方式');
   assert.ok(findEntries(entries, '插话').some(entry => entry.destination.detail?.kind === 'membership-settings' && entry.destination.section === '新消息处理'));
   assert.equal(findEntries(smart, '免 @').length, 0);
-  const custom = findEntries(smart, '判断的手填模型 id')[0];
-  assert.equal(custom?.title, '自定义决策模型 ID');
-  assert.equal(custom?.destination.section, '决策模型');
-  assert.match(custom?.destination.guide ?? '', /自定义模型 ID/);
+  assert.equal(findEntries(smart, '判断的手填模型 id').length, 0);
+  assert.equal(findEntries(entries, '标题模型 ID').length, 0);
 });
 
 test('s28c: member picker label and alias navigate to the bound group response-member row', () => {
