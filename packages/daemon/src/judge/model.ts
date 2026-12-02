@@ -194,6 +194,21 @@ export function isJudgeCapableBackend(backendId: string): boolean {
   return !decisionProvider(backendId) && (JUDGE_PROVIDERS as readonly string[]).includes(backendId);
 }
 
+/**
+ * Normalize implicit judge fallback layers so settings views and runtime `judge()` resolve
+ * the exact same provider, model, and effort when a task backend does not support judging.
+ */
+export function effectiveJudgeLayers(
+  taskBackend: string,
+  layers: { group?: JudgeSelectionStored; bot?: JudgeSelectionStored },
+): { group?: JudgeSelectionStored; bot?: JudgeSelectionStored } {
+  const botApplies = layers.bot !== undefined && (layers.bot.kind !== 'llm' || layers.bot.backend === taskBackend);
+  if (!layers.group && !botApplies && !isJudgeCapableBackend(taskBackend)) {
+    return { ...layers, group: { kind: 'default' } };
+  }
+  return layers;
+}
+
 /** The group may judge with another provider than the one running its tasks. */
 export function judgeBackendId(taskBackend: string, group: JudgeSelectionStored | undefined, globalRoot?: string, globalModels?: JudgeModels): string {
   if (group?.kind === 'default') {

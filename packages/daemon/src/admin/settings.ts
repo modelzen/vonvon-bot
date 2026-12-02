@@ -20,7 +20,7 @@ import { currentCommentInstructions, DEFAULT_COMMENT_INSTRUCTIONS, saveCommentIn
 import { voiceView } from '../voice/view';
 import { keyStatus } from './secrets';
 import { DECISION_FORMAT_LINES, DECISION_INPUT_EXAMPLE, decisionProvider, decisionProviders, keyMissingText } from '../judge/decision';
-import { DECISION_PROVIDER_ID, isJudgeCapableBackend, parseStoredJudge, resolveJudgeModel, judgeBackendId } from '../judge/model';
+import { DECISION_PROVIDER_ID, effectiveJudgeLayers, isJudgeCapableBackend, parseStoredJudge, resolveJudgeModel, judgeBackendId } from '../judge/model';
 import { JUDGE_CLAUDE_NOTE, JUDGE_CODEX_NOTE, JUDGE_FORMAT_LINES, JUDGE_INPUT_EXAMPLE } from '../judge/prompt';
 import { readSmartPrompt, SMART_MAX_CHARS, SmartPromptError, composeSmartRules, resolveSmartRules, rulesFromSmartPrompt } from '../judge/smart-file';
 import type { JudgeSelectionStored } from '../judge/types';
@@ -547,9 +547,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
   /** What a group on `backend` judges with (design 2.5), as a selection. */
   function judgeEffective(backend: string, layers: { group?: JudgeSelectionStored; bot?: JudgeSelectionStored }): T.AgentSections['judge'] {
     const active = layers.group ?? layers.bot;
-    const effectiveLayers = !active && !isJudgeCapableBackend(backend)
-      ? { ...layers, group: { kind: 'default' as const } }
-      : layers;
+    const effectiveLayers = effectiveJudgeLayers(backend, layers);
     const actualBackend = judgeBackendId(backend, effectiveLayers.group ?? (effectiveLayers.bot?.kind === 'llm' ? undefined : effectiveLayers.bot));
     const { model, effort, provider } = resolveJudgeModel(actualBackend, effectiveLayers, peekModels(actualBackend));
     if (active?.kind === 'provider' && !layers.group) return { selection: active };
