@@ -342,7 +342,7 @@ export class AcpThread implements AgentThread {
       await this.setModel(turn.model);
       this.currentModel = turn.model;
     }
-    const effortSupported = !this.supportedEfforts || this.supportedEfforts.length === 0 || this.supportedEfforts.includes(turn.effort ?? '');
+    const effortSupported = !this.supportedEfforts || this.supportedEfforts.includes(turn.effort ?? '');
     if (turn.effort && turn.effort !== this.currentEffort && this.configOptionIds.thoughtLevel && effortSupported) {
       try {
         const reply = await this.client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {

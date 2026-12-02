@@ -465,7 +465,7 @@ export class AcpAgentBackend implements AgentBackend {
       }
       appliedModel = model;
     }
-    const effortSupported = !supportedEfforts || supportedEfforts.length === 0 || supportedEfforts.includes(effort ?? '');
+    const effortSupported = !supportedEfforts || supportedEfforts.includes(effort ?? '');
     if (effort && effectiveConfigIds.thoughtLevel && effortSupported) {
       await client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {
         sessionId,

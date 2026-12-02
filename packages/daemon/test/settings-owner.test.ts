@@ -5,6 +5,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { botPaths, paths } from '../src/config/paths';
 import { saveConfig, loadConfig } from '../src/config/store';
+import { resolveCommentsExecution } from '../src/config/execution';
+import { pickDefault } from '../src/bot/handle-message';
 import { createAppPreferencesWriter, createAdminWriteExecutor } from '../src/admin/ops';
 import { createSettingsOwner, type SettingsOwnerDeps } from '../src/admin/settings';
 import { parseSettingsEdit, parseSettingsAction, parseModelQuery } from '../src/admin/settings-parse';
@@ -904,4 +906,118 @@ describe('model catalog availability', () => {
     expect(await owner.models(query)).toMatchObject({ state: 'unavailable', models: [] });
     expect(listModels).not.toHaveBeenCalled();
   });
+});
+
+it('saves, reopens, and resolves zero-effort catalog models for comments and groups while rejecting unsupported efforts on effort-capable models', async () => {
+  const dshModels = [
+    { id: '["deepseek","deepseek-reasoner"]', displayName: 'DeepSeek Reasoner', description: '', defaultEffort: 'medium', supportedEfforts: ['low', 'medium', 'high'], isDefault: true, hidden: false, vendor: 'DeepSeek' },
+    { id: '["openrouter","openai/gpt-5"]', displayName: 'OpenAI Harness Fixture', description: '', defaultEffort: 'medium', supportedEfforts: [], isDefault: false, hidden: false, vendor: 'OpenRouter' },
+  ] as Awaited<ReturnType<AgentBackend['listModels']>>;
+  const dshBackend = {
+    id: 'dsh-acp',
+    doctor: async () => ({ ok: true }),
+    supportedModes: ['full'],
+    listModels: async () => dshModels,
+    peekModels: () => dshModels,
+  } as unknown as AgentBackend;
+  const { owner } = await fixture({
+    backendFor: id => (id === 'dsh-acp' ? dshBackend : backend),
+  });
+
+  // 1. Zero-effort DSH OpenRouter model saves cleanly for cloud-doc comments.
+  const initial = await owner.read(agent) as AgentSettingsView;
+  const savedZero = await owner.save({
+    scope: agent,
+    section: 'comments',
+    revision: initial.sections.comments.revision,
+    patch: {
+      backend: 'dsh-acp',
+      selection: { kind: 'explicit', model: '["openrouter","openai/gpt-5"]', effort: 'medium' },
+    },
+  });
+  expect(savedZero.kind).toBe('saved');
+  const storedDisk = await loadConfig();
+  expect(storedDisk.preferences?.comments).toEqual({
+    backend: 'dsh-acp',
+    model: '["openrouter","openai/gpt-5"]',
+  });
+
+  // 2. Reopen preserves backend + exact opaque model ID in both stored and effective views.
+  const reopened = await owner.read(agent) as AgentSettingsView;
+  expect(reopened.sections.comments.stored).toEqual({
+    backend: 'dsh-acp',
+    selection: { kind: 'explicit', model: '["openrouter","openai/gpt-5"]', effort: 'medium' },
+  });
+  expect(reopened.sections.comments.effective).toEqual({
+    backend: 'dsh-acp',
+    selection: { kind: 'explicit', model: '["openrouter","openai/gpt-5"]', effort: 'medium' },
+  });
+
+  // 3. Execution resolution picks the saved DSH backend and opaque model verbatim.
+  const exec = resolveCommentsExecution(storedDisk.preferences);
+  expect(exec).toEqual({
+    backend: 'dsh-acp',
+    model: { model: '["openrouter","openai/gpt-5"]', effort: undefined, custom: false, source: 'comments' },
+    source: 'comments',
+  });
+  expect(pickDefault(dshModels, exec.model, exec.backend)).toEqual({
+    model: '["openrouter","openai/gpt-5"]',
+    effort: 'medium',
+  });
+
+  // 4. Effort-capable models still reject unsupported efforts and accept supported ones.
+  const rejectedBadEffort = await owner.save({
+    scope: agent,
+    section: 'comments',
+    revision: reopened.sections.comments.revision,
+    patch: {
+      backend: 'dsh-acp',
+      selection: { kind: 'explicit', model: '["deepseek","deepseek-reasoner"]', effort: 'ultra' },
+    },
+  });
+  expect(rejectedBadEffort.kind).toBe('rejected');
+
+  const savedGoodEffort = await owner.save({
+    scope: agent,
+    section: 'comments',
+    revision: reopened.sections.comments.revision,
+    patch: {
+      backend: 'dsh-acp',
+      selection: { kind: 'explicit', model: '["deepseek","deepseek-reasoner"]', effort: 'high' },
+    },
+  });
+  expect(savedGoodEffort.kind).toBe('saved');
+  expect((await loadConfig()).preferences?.comments).toEqual({
+    backend: 'dsh-acp',
+    model: '["deepseek","deepseek-reasoner"]',
+    effort: 'high',
+  });
+
+  // 5. Group project.model also accepts zero-effort catalog models and omits defaultEffort on modelAccess.
+  await updateProject('demo', {
+    backend: 'dsh-acp',
+    mode: 'full',
+    modelAccess: {
+      backend: 'dsh-acp',
+      models: ['["deepseek","deepseek-reasoner"]', '["openrouter","openai/gpt-5"]'],
+      efforts: ['low', 'medium', 'high'],
+      defaultModel: '["deepseek","deepseek-reasoner"]',
+      defaultEffort: 'medium',
+    },
+  });
+  const groupBefore = await owner.read(project) as ProjectSettingsView;
+  const savedGroupZero = await owner.save({
+    scope: project,
+    section: 'model',
+    revision: groupBefore.sections.model.revision,
+    patch: {
+      selection: { kind: 'explicit', model: '["openrouter","openai/gpt-5"]', effort: 'medium' },
+    },
+  });
+  expect(savedGroupZero.kind).toBe('saved');
+  const savedRow = await getProjectByName('demo');
+  expect(savedRow?.defaultModel).toBe('["openrouter","openai/gpt-5"]');
+  expect(savedRow?.defaultEffort).toBeUndefined();
+  expect(savedRow?.modelAccess?.defaultModel).toBe('["openrouter","openai/gpt-5"]');
+  expect(savedRow?.modelAccess?.defaultEffort).toBeUndefined();
 });
