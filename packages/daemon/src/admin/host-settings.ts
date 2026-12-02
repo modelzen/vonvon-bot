@@ -12,7 +12,7 @@ import { JUDGE_PROVIDERS, effectiveJudgeModels, readJudgeModels, writeJudgeModel
 import { getSecret } from '../config/keystore';
 import { requireDecisionKey } from '../project/initial-settings';
 import { freezeGroupJudgeReferences } from '../project/judge-snapshots';
-import { decisionEndpointProblem } from '@vonvon/protocol';
+import { backendLabel, decisionEndpointProblem, isAcpBackendId } from '@vonvon/protocol';
 import { readProviderBins, readServiceCodexBin, saveProviderBins, saveServiceCodexBin } from '../service/codex-bin';
 import { clearAcpBackendCaches } from '../agent/acp/backend';
 import { fallbackWorkingDirectory } from '../platform/fallback-cwd';
@@ -71,6 +71,9 @@ export function createHostSettings(options: {
       : { scope: { kind: 'host' }, section: name, value: current.sections.judge };
   async function validateJudge(value: JudgeModels, prior: JudgeModels): Promise<string | undefined> {
     const selected = value.defaultProvider ?? 'codex-appserver';
+    if (isAcpBackendId(selected) && !value.byProvider[selected]?.model?.trim()) {
+      return `请先为 ${backendLabel(selected)} 选择决策模型后再设为默认。`;
+    }
     if (decisionProvider(selected) || (value.byProvider.typesafe && JSON.stringify(value.byProvider.typesafe)!==JSON.stringify(prior.byProvider.typesafe))) {
       try { await requireDecisionKey(decisionProvider(selected) ? selected : 'typesafe', options.getSecret, async () => value); }
       catch (error) { return error instanceof Error ? error.message : '无法验证决策模型密钥'; }
@@ -101,7 +104,7 @@ export function createHostSettings(options: {
       if (!catalog.models.length) return catalog.message || `${provider} 的实时模型列表不可用`;
       const info = catalog.models.find(item => item.id === choice.model && !item.hidden);
       if (!info) return `${provider} 的可用列表没有这个模型`;
-      if (choice.effort && info.supportedEfforts.length > 0 && !info.supportedEfforts.includes(choice.effort)) return '这个模型不支持所选 Effort';
+      if (choice.effort && (!info.supportedEfforts.length || !info.supportedEfforts.includes(choice.effort))) return '这个模型不支持所选 Effort';
     }
   }
   return {

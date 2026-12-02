@@ -9,7 +9,7 @@ import type { AgentBackend, ModelInfo, ReasoningEffort } from '../agent/types';
 import { backendIds } from '../agent';
 import { parseModelId } from '../agent/model-id';
 import { permissionTable, PermissionInputError, tableEnv, tierInfo, TIER_NETWORK } from '../agent/permission';
-import { getCompletionReminderConfig, getMaxConcurrentRuns, getPendingPolicy, getRunIdleTimeoutMs, getSessionTitleConfig, getSessionTitleEfforts, type AppConfig, type AppPreferences } from '../config/schema';
+import { acceptsBackendEffort, getCompletionReminderConfig, getMaxConcurrentRuns, getPendingPolicy, getRunIdleTimeoutMs, getSessionTitleConfig, getSessionTitleEfforts, type AppConfig, type AppPreferences } from '../config/schema';
 import { paths } from '../config/paths';
 import { admitDirectorySettings, resolveProjectsRootDir } from '../config/directories';
 import { botBackendId, groupBackendId, groupPermission, resolveCommentsExecution, resolveModelPreference, resolveProjectModelAccess, projectModelAllowed, projectSpeedAllowed } from '../config/execution';
@@ -689,9 +689,12 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
       const botDecides = isDecisionSelection(sections.judge.effective.selection);
       const judgeByBackend: NonNullable<T.AgentSettingsView['judgeByBackend']> = {};
       for (const id of judgeBackendIds()) {
-        const judgeBackend = judgeBackendId(id, botJudge?.kind === 'llm' ? undefined : botJudge);
-        const { model, effort, provider, modelSource } = resolveJudgeModel(judgeBackend, { bot: botJudge }, peekModels(judgeBackend));
-        judgeByBackend[id] = { model, ...(effort ? { effort } : {}), ...(provider ? { provider } : {}), source: modelSource === 'bot' ? 'bot' : 'default' };
+        const effectiveLayers = effectiveJudgeLayers(id, { bot: botJudge });
+        const judgeBackend = judgeBackendId(id, effectiveLayers.group ?? (effectiveLayers.bot?.kind === 'llm' ? undefined : effectiveLayers.bot));
+        const { model, effort, provider, modelSource } = resolveJudgeModel(judgeBackend, effectiveLayers, peekModels(judgeBackend));
+        if (model.trim()) {
+          judgeByBackend[id] = { model, ...(effort ? { effort } : {}), ...(provider ? { provider } : {}), source: modelSource === 'bot' ? 'bot' : 'default' };
+        }
       }
       const text = await instructions.read();
       const roles = getAppRoleSnapshot(botId, cfg.accounts.app.tenant);
@@ -929,7 +932,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
             case 'titles': {
               const legacy = Object.entries(e.patch.byBackend ?? {})[0];
               const policy = e.patch.policy ?? (legacy && (legacy[1].enabled ? { ...legacy[1], backend: legacy[0] } : { enabled: false as const }));
-              if (!policy || policy.enabled && (!backendIds().includes(policy.backend) || !getSessionTitleEfforts(policy.backend).includes(policy.effort)))
+              if (!policy || policy.enabled && (!backendIds().includes(policy.backend) || !isJudgeCapableBackend(policy.backend) || !acceptsBackendEffort(policy.backend, policy.effort)))
                 throw new SettingsInputError('标题后端或推理强度无效');
               p.sessionTitles = { ...p.sessionTitles, policy: { ...p.sessionTitles?.policy, ...policy } };
               break;
@@ -964,28 +967,32 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
         check(await sectionRaw(initial, e.section), e.revision);
         const original = await projectSettings(initial);
         let admittedWorkspace: ProjectWorkspace | undefined;
-        const proposedAccess = e.section === 'modelAccess' ? { ...original.modelAccess, ...e.patch } : undefined;
-        if (proposedAccess) {
+        const modelAccessConfirmFull = e.section === 'modelAccess' ? e.patch.confirmFullAccess === true : false;
+        const modelAccessPatch = e.section === 'modelAccess'
+          ? (() => { const { confirmFullAccess: _confirm, ...rest } = e.patch; return rest; })()
+          : undefined;
+        const proposedAccess = modelAccessPatch ? { ...original.modelAccess, ...modelAccessPatch } : undefined;
+        if (proposedAccess && modelAccessPatch) {
           // Optional policies and defaults belong to a provider, even when two
           // providers happen to expose the same model ID.
           if (proposedAccess.backend !== original.modelAccess.backend) {
-            if (!('modelEfforts' in e.patch)) delete proposedAccess.modelEfforts;
-            if (!('modelServiceTiers' in e.patch)) delete proposedAccess.modelServiceTiers;
-            if (!('defaultModel' in e.patch)) proposedAccess.defaultModel = proposedAccess.models[0];
-            if (!('defaultEffort' in e.patch)) delete proposedAccess.defaultEffort;
+            if (!('modelEfforts' in modelAccessPatch)) delete proposedAccess.modelEfforts;
+            if (!('modelServiceTiers' in modelAccessPatch)) delete proposedAccess.modelServiceTiers;
+            if (!('defaultModel' in modelAccessPatch)) proposedAccess.defaultModel = proposedAccess.models[0];
+            if (!('defaultEffort' in modelAccessPatch)) delete proposedAccess.defaultEffort;
           }
           // Editors can submit full maps containing removed-model residue.
           // Drop only unselected keys; selected policies still need validation.
           if (proposedAccess.modelEfforts) proposedAccess.modelEfforts = Object.fromEntries(Object.entries(proposedAccess.modelEfforts).filter(([id]) => proposedAccess.models.includes(id)));
           if (proposedAccess.modelServiceTiers) proposedAccess.modelServiceTiers = Object.fromEntries(Object.entries(proposedAccess.modelServiceTiers).filter(([id]) => proposedAccess.models.includes(id)));
         }
-        if (proposedAccess && !('defaultModel' in e.patch) && !proposedAccess.models.includes(proposedAccess.defaultModel ?? '')) {
+        if (proposedAccess && modelAccessPatch && !('defaultModel' in modelAccessPatch) && !proposedAccess.models.includes(proposedAccess.defaultModel ?? '')) {
           proposedAccess.defaultModel = proposedAccess.models[0];
           proposedAccess.defaultEffort = undefined;
         }
-        if (proposedAccess && 'defaultModel' in e.patch && !('defaultEffort' in e.patch) && e.patch.defaultModel !== original.modelAccess.defaultModel)
+        if (proposedAccess && modelAccessPatch && 'defaultModel' in modelAccessPatch && !('defaultEffort' in modelAccessPatch) && modelAccessPatch.defaultModel !== original.modelAccess.defaultModel)
           proposedAccess.defaultEffort = undefined;
-        if (proposedAccess && !('defaultEffort' in e.patch) && proposedAccess.defaultModel && proposedAccess.defaultEffort && !(proposedAccess.modelEfforts?.[proposedAccess.defaultModel] ?? proposedAccess.efforts).includes(proposedAccess.defaultEffort))
+        if (proposedAccess && modelAccessPatch && !('defaultEffort' in modelAccessPatch) && proposedAccess.defaultModel && proposedAccess.defaultEffort && !(proposedAccess.modelEfforts?.[proposedAccess.defaultModel] ?? proposedAccess.efforts).includes(proposedAccess.defaultEffort))
           proposedAccess.defaultEffort = (proposedAccess.modelEfforts?.[proposedAccess.defaultModel] ?? proposedAccess.efforts)[0];
         const allowedCatalog = proposedAccess ? await validateModelAccess(proposedAccess, original.modelAccess) : undefined;
         if (e.section === 'workspace') {
@@ -1042,10 +1049,24 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
               break;
             case 'modelAccess': {
               const previousBackend = groupBackendId(p);
-              const currentTier = groupPermission(p).tier;
+              const currentPerm = groupPermission(p);
+              const currentTier = currentPerm.tier;
+              const wasFull = currentPerm.effect.mode === 'full';
+              const nextBackend = proposedAccess!.backend;
+              const nextSupported = deps.backendFor(nextBackend).supportedModes ?? ['qa', 'write', 'full'];
+              const needsFullUpgrade = !nextSupported.includes(currentTier) || !nextSupported.includes(currentPerm.effect.mode);
+              if (needsFullUpgrade && !modelAccessConfirmFull) {
+                throw new SettingsInputError(`${backendLabel(nextBackend)} 仅支持「完全访问」权限档位；切换前请明确确认将本群权限升级为「完全访问」`);
+              }
               p.modelAccess = proposedAccess!;
-              p.backend = p.modelAccess.backend;
-              if (groupBackendId(p) !== previousBackend) {
+              p.backend = nextBackend;
+              if (needsFullUpgrade) {
+                delete p.custom;
+                p.mode = 'full';
+                p.network = TIER_NETWORK.full;
+                turnedFull = !wasFull;
+                additionalEffects = effect(['permission'], 'session-rebind', '已同时将本群权限升级为「完全访问」，下一轮起生效');
+              } else if (groupBackendId(p) !== previousBackend) {
                 delete p.custom;
                 p.mode = currentTier;
                 p.network = TIER_NETWORK[currentTier];

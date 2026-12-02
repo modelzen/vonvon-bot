@@ -468,6 +468,11 @@ editablePatches.agent.titles = z.union([
   agentSectionSchemas.titles.partial().strict(),
   z.object({byBackend: z.record(z.string(), title).refine(value => Object.keys(value).length === 1 && Object.keys(value).every(key => !['__proto__', 'constructor', 'prototype'].includes(key)))}).strict(),
 ]);
+// Switching a restricted group to a full-access-only backend requires explicit atomic confirmation.
+editablePatches.project.modelAccess = projectEditableSchemas.modelAccess
+  .extend({ confirmFullAccess: z.boolean() })
+  .partial()
+  .strict();
 export const editSchema = z
   .object({
     scope,
