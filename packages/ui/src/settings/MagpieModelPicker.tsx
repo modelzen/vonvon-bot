@@ -1,9 +1,15 @@
-import {useMemo, useRef, useState} from 'react';
+import {useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {Popover} from '@base-ui/react/popover';
 import {ArrowUpRight, Check, ChevronDown, LayoutGrid, RefreshCw, Search} from 'lucide-react';
 import {ProviderIcon, VendorMark} from './ProviderBadge';
 import {formatEffortLabel, formatEffortShort} from './decision-helpers';
 import './magpie-model-picker.css';
+
+let pickerIdSequence = 0;
+function scheduleFocus(fn: () => void) {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fn);
+  else fn();
+}
 
 export interface MagpiePickerProvider {
   id: string;
@@ -208,7 +214,14 @@ export function MagpieModelPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [railFilter, setRailFilter] = useState<string>('all');
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const optionElementsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const idPrefixRef = useRef<string | null>(null);
+  if (idPrefixRef.current === null) idPrefixRef.current = `mp-${++pickerIdSequence}`;
+  const idPrefix = idPrefixRef.current;
+  const listboxId = `${idPrefix}-listbox`;
 
   const showRail = providers.length > 1;
   const activeFilter = railFilter !== 'all' && providers.some(p => p.id === railFilter) ? railFilter : 'all';
@@ -231,7 +244,145 @@ export function MagpieModelPicker({
     });
   }, [options, visibleProviders, normalizedQuery, providers]);
 
+  const {providerGroups, orderedOptions, optionDomIds} = useMemo(() => {
+    const groups: Array<{
+      provider: MagpiePickerProvider;
+      items: MagpiePickerOption[];
+      vendorGroups?: Array<{vendor?: string; items: MagpiePickerOption[]}>;
+    }> = [];
+    const ordered: MagpiePickerOption[] = [];
+    for (const provider of visibleProviders) {
+      const items = filteredOptions.filter(opt => opt.provider === provider.id);
+      if (!items.length && normalizedQuery) continue;
+      const distinctVendors = [...new Set(items.map(item => item.vendor).filter((vendor): vendor is string => Boolean(vendor)))];
+      const splitByVendor = Boolean(provider.groupByVendor && activeFilter === provider.id && distinctVendors.length > 1);
+      if (splitByVendor) {
+        const vendorGroups: Array<{vendor?: string; items: MagpiePickerOption[]}> = distinctVendors.map(vendor => ({
+          vendor,
+          items: items.filter(item => item.vendor === vendor),
+        }));
+        const ungrouped = items.filter(item => !item.vendor);
+        if (ungrouped.length) vendorGroups.push({items: ungrouped});
+        groups.push({provider, items, vendorGroups});
+        for (const group of vendorGroups) ordered.push(...group.items);
+      } else {
+        groups.push({provider, items});
+        ordered.push(...items);
+      }
+    }
+    const domIds = new Map<string, string>();
+    ordered.forEach((opt, index) => domIds.set(opt.id, `${idPrefix}-opt-${index}`));
+    return {providerGroups: groups, orderedOptions: ordered, optionDomIds: domIds};
+  }, [visibleProviders, filteredOptions, normalizedQuery, activeFilter, idPrefix]);
+
+  const isOptionInteractive = (opt: MagpiePickerOption) =>
+    !disabled && (!opt.disabled || Boolean(opt.needsAction && opt.onAction));
+
+  const navigableOptions = useMemo(
+    () => orderedOptions.filter(isOptionInteractive),
+    [orderedOptions, disabled],
+  );
+
+  const activeOptionId = useMemo(() => {
+    if (!navigableOptions.length) return null;
+    if (highlightedId && navigableOptions.some(opt => opt.id === highlightedId)) {
+      return highlightedId;
+    }
+    if (normalizedQuery) {
+      return navigableOptions[0]!.id;
+    }
+    if (selectedId && navigableOptions.some(opt => opt.id === selectedId)) {
+      return selectedId;
+    }
+    return null;
+  }, [highlightedId, navigableOptions, normalizedQuery, selectedId]);
+
+  const activeOption = activeOptionId ? navigableOptions.find(opt => opt.id === activeOptionId) : undefined;
+  const activeDomId = activeOption ? optionDomIds.get(activeOption.id) : undefined;
+
   const showEffort = Boolean(efforts.length > 0 && onEffortChange);
+
+  function scrollOptionIntoView(id: string) {
+    optionElementsRef.current.get(id)?.scrollIntoView?.({block: 'nearest'});
+  }
+
+  function activateOption(opt: MagpiePickerOption, returnFocus = false) {
+    if (disabled) return;
+    if (opt.needsAction && opt.onAction) {
+      setOpen(false);
+      setHighlightedId(null);
+      opt.onAction();
+      return;
+    }
+    if (opt.disabled) return;
+    onSelect(opt);
+    setOpen(false);
+    setHighlightedId(null);
+    if (returnFocus) scheduleFocus(() => triggerRef.current?.focus());
+  }
+
+  function highlightEdge(edge: 'first' | 'last') {
+    if (!navigableOptions.length) return;
+    const next = edge === 'first' ? navigableOptions[0]! : navigableOptions[navigableOptions.length - 1]!;
+    setHighlightedId(next.id);
+    scrollOptionIntoView(next.id);
+  }
+
+  function moveHighlight(delta: 1 | -1) {
+    if (!navigableOptions.length) return;
+    const currentIndex = activeOptionId ? navigableOptions.findIndex(opt => opt.id === activeOptionId) : -1;
+    const nextIndex = currentIndex === -1
+      ? (delta > 0 ? 0 : navigableOptions.length - 1)
+      : (currentIndex + delta + navigableOptions.length) % navigableOptions.length;
+    const next = navigableOptions[nextIndex]!;
+    setHighlightedId(next.id);
+    scrollOptionIntoView(next.id);
+  }
+
+  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      moveHighlight(1);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveHighlight(-1);
+      return;
+    }
+    if (!query && event.key === 'Home') {
+      event.preventDefault();
+      highlightEdge('first');
+      return;
+    }
+    if (!query && event.key === 'End') {
+      event.preventDefault();
+      highlightEdge('last');
+      return;
+    }
+    if (event.key === 'Enter') {
+      if (event.nativeEvent?.isComposing) return;
+      if (activeOption) {
+        event.preventDefault();
+        activateOption(activeOption, true);
+      }
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      handleOpenChange(false);
+      scheduleFocus(() => triggerRef.current?.focus());
+    }
+  }
+
+  function handlePopupKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveHighlight(event.key === 'ArrowDown' ? 1 : -1);
+      searchInputRef.current?.focus();
+    }
+  }
 
   function handleOpenChange(next: boolean) {
     setOpen(next);
@@ -239,7 +390,10 @@ export function MagpieModelPicker({
       setQuery('');
       // Default to 'all' so user sees every provider, unless only 1 provider exists
       setRailFilter('all');
-      requestAnimationFrame(() => searchInputRef.current?.focus());
+      setHighlightedId(null);
+      scheduleFocus(() => searchInputRef.current?.focus());
+    } else {
+      setHighlightedId(null);
     }
   }
 
@@ -248,6 +402,7 @@ export function MagpieModelPicker({
       <div className={`mp-controls${showEffort ? '' : ' mp-controls--single'}`}>
         <Popover.Root open={open} onOpenChange={handleOpenChange}>
           <Popover.Trigger
+            ref={triggerRef}
             className="mp-model-trigger"
             disabled={disabled}
             aria-label={label}
@@ -267,16 +422,25 @@ export function MagpieModelPicker({
 
           <Popover.Portal>
             <Popover.Positioner side="bottom" align="start" sideOffset={6} collisionPadding={12} className="mp-positioner">
-              <Popover.Popup className="mp-popup" aria-label={`${label}列表`}>
+              <Popover.Popup className="mp-popup" aria-label={`${label}列表`} initialFocus={searchInputRef} onKeyDown={handlePopupKeyDown}>
                 <div className="mp-search-bar">
                   <Search size={14} className="mp-search-icon" aria-hidden="true"/>
                   <input
                     ref={searchInputRef}
                     type="search"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded={open}
+                    aria-controls={listboxId}
+                    aria-activedescendant={activeDomId}
                     value={query}
                     placeholder="搜索模型名、ID 或 Provider…"
                     aria-label={`搜索${label}`}
-                    onChange={event => setQuery(event.target.value)}
+                    onChange={event => {
+                      setQuery(event.target.value);
+                      setHighlightedId(null);
+                    }}
+                    onKeyDown={handleSearchKeyDown}
                   />
                   {onRefresh && (
                     <button
@@ -301,7 +465,10 @@ export function MagpieModelPicker({
                         title="全部 Provider"
                         aria-label="全部 Provider"
                         aria-pressed={activeFilter === 'all'}
-                        onClick={() => setRailFilter('all')}
+                        onClick={() => {
+                          setRailFilter('all');
+                          setHighlightedId(null);
+                        }}
                       >
                         <LayoutGrid size={15} aria-hidden="true"/>
                       </button>
@@ -314,7 +481,10 @@ export function MagpieModelPicker({
                           title={`${provider.label}${provider.status === 'ready' ? '' : provider.status === 'loading' ? '（读取中）' : '（未就绪）'}`}
                           aria-label={`筛选 ${provider.label}`}
                           aria-pressed={activeFilter === provider.id}
-                          onClick={() => setRailFilter(provider.id)}
+                          onClick={() => {
+                            setRailFilter(provider.id);
+                            setHighlightedId(null);
+                          }}
                         >
                           <ProviderIcon provider={provider.id} size={17}/>
                           <span className={`mp-rail-dot mp-rail-dot--${provider.status}`} aria-hidden="true"/>
@@ -323,37 +493,33 @@ export function MagpieModelPicker({
                     </nav>
                   )}
 
-                  <div className="mp-list" role="listbox" aria-label={`${label}选项`}>
-                    {visibleProviders.map(provider => {
-                      const items = filteredOptions.filter(opt => opt.provider === provider.id);
-                      if (!items.length && normalizedQuery) return null;
-
-                      // Optionally sub-group by vendor when filtering to a single multi-vendor provider (e.g. OpenCode)
-                      const distinctVendors = [...new Set(items.map(item => item.vendor).filter(Boolean))];
-                      const splitByVendor = Boolean(provider.groupByVendor && activeFilter === provider.id && distinctVendors.length > 1);
-
+                  <div id={listboxId} className="mp-list" role="listbox" aria-label={`${label}选项`}>
+                    {providerGroups.map(({provider, items, vendorGroups}) => {
                       const renderOption = (opt: MagpiePickerOption) => {
                         const isSelected = selectedId === opt.id;
+                        const isHighlighted = activeOptionId === opt.id;
                         const isBlocked = Boolean(opt.disabled && !opt.needsAction);
                         return (
                           <button
                             key={opt.id}
+                            id={optionDomIds.get(opt.id)}
+                            ref={el => {
+                              if (el) optionElementsRef.current.set(opt.id, el);
+                              else optionElementsRef.current.delete(opt.id);
+                            }}
                             type="button"
                             role="option"
+                            tabIndex={-1}
                             aria-selected={isSelected}
+                            data-highlighted={isHighlighted ? 'true' : undefined}
                             disabled={disabled || isBlocked}
-                            className={`mp-option${isSelected ? ' is-selected' : ''}${opt.needsAction ? ' is-action' : ''}`}
-                            onClick={() => {
-                              if (disabled) return;
-                              if (opt.needsAction && opt.onAction) {
-                                setOpen(false);
-                                opt.onAction();
-                                return;
+                            className={`mp-option${isSelected ? ' is-selected' : ''}${isHighlighted ? ' is-highlighted' : ''}${opt.needsAction ? ' is-action' : ''}`}
+                            onMouseMove={() => {
+                              if (isOptionInteractive(opt) && highlightedId !== opt.id) {
+                                setHighlightedId(opt.id);
                               }
-                              if (opt.disabled) return;
-                              onSelect(opt);
-                              setOpen(false);
                             }}
+                            onClick={() => activateOption(opt)}
                           >
                             <VendorMark vendor={opt.vendor} fallbackProvider={opt.provider} size={16}/>
                             <span className="mp-option-copy">
@@ -392,11 +558,11 @@ export function MagpieModelPicker({
                             )}
                           </div>
                           {items.length > 0 ? (
-                            splitByVendor ? (
-                              distinctVendors.map(vendor => (
-                                <div key={vendor} className="mp-vendor-sub">
-                                  <div className="mp-vendor-head">{vendor}</div>
-                                  {items.filter(item => item.vendor === vendor).map(renderOption)}
+                            vendorGroups ? (
+                              vendorGroups.map((group, idx) => (
+                                <div key={group.vendor ?? `other-${idx}`} className="mp-vendor-sub">
+                                  {group.vendor && <div className="mp-vendor-head">{group.vendor}</div>}
+                                  {group.items.map(renderOption)}
                                 </div>
                               ))
                             ) : (
