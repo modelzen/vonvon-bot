@@ -11,7 +11,7 @@ vi.mock('react', async original => ({...await original<typeof import('react')>()
   useEffect: (effect: () => (() => void) | void, deps?: unknown[]) => {const i = h.ei++; const old = h.effects[i]; if (old?.deps && deps && old.deps.length === deps.length && deps.every((item, index) => Object.is(item, old.deps![index]))) return; h.pending.push(() => {old?.cleanup?.(); h.effects[i] = {deps, cleanup: effect() || undefined};});},
 }));
 vi.mock('../src/client-context', () => ({useClient: () => h.client}));
-const codex = 'codex-appserver'; const claude = 'claude-agent'; const agy = 'antigravity-acp'; const opencode = 'opencode-acp';
+const codex = 'codex-appserver'; const claude = 'claude-agent'; const agy = 'antigravity-acp'; const opencode = 'opencode-acp'; const dsh = 'dsh-acp';
 function catalog(backend: string, state: ModelCatalog['state'] = 'ready', model = 'fixture'): ModelCatalog {return {backend, state, source: 'backend-provided', observedAt: 1, titleEfforts: ['low'], models: [{id: model, displayName: model, description: '', hidden: false, isDefault: true, defaultEffort: 'low', supportedEfforts: ['low']}]};}
 function render(botId = 'cli_one', purpose: 'titles' | 'comments' = 'titles') {h.si = h.ri = h.mi = h.ei = 0; const result = useBotModelCatalogs(botId as AgentId, purpose); for (const effect of h.pending.splice(0)) effect(); return result;}
 async function flush() {for (let i = 0; i < 12; i++) await Promise.resolve();}
@@ -27,11 +27,13 @@ it('queries only tool-less title providers for titles and all builtin providers 
   expect(current.catalogs[claude]?.state).toBe('ready');
   expect(current.catalogs[agy]?.state).toBe('ready');
   expect(current.catalogs[opencode]).toBeUndefined();
+  expect(current.catalogs[dsh]).toBeUndefined();
 
   h.client.settings.mockClear();
   render('cli_one', 'comments'); await flush();
   expect(h.client.settings.mock.calls).toEqual(BUILTIN_BACKEND_IDS.map(backend => [{type: 'models', query: {botId: 'cli_one', backend, purpose: 'comments'}}]));
   expect(render('cli_one', 'comments').catalogs[opencode]?.state).toBe('ready');
+  expect(render('cli_one', 'comments').catalogs[dsh]?.state).toBe('ready');
 });
 
 it('isolates a new Bot and purpose from late old replies', async () => {

@@ -115,9 +115,55 @@ export const OPENCODE_ACP_SPEC: AcpProviderSpec = {
   },
 };
 
+export const DSH_ACP_SPEC: AcpProviderSpec = {
+  id: 'dsh-acp',
+  tool: 'dsh',
+  displayName: 'DeepSeek Harness',
+  vendor: 'DeepSeek',
+  binaryNames: ['dsh'],
+  envBinVar: 'DSH_BIN',
+  acpArgs: ['--profile', 'acp'],
+  // DeepSeek Harness elevates to unrestricted non-interactive execution via DSH_PERMISSION_MODE
+  // only for interactive full-access chat sessions (never during discovery or thread listing).
+  fullAccessEnv: {
+    DSH_PERMISSION_MODE: 'danger-full-access',
+  },
+  // DeepSeek Harness does not currently expose a verifiable wildcard tool/plugin-deny mechanism
+  // for isolated judge & title turns; keep `toollessPolicy` unset so both fail closed.
+  versionArgs: ['--version'],
+  supportedModes: ['full'],
+  installHint: '未找到 dsh CLI（运行 `npm i -g @deepseek-ai/dsh` 或安装 DeepSeek Harness，或在 Provider 详情里指定路径）',
+  installCmd: 'npm i -g @deepseek-ai/dsh',
+  authHint: '请先运行 `dsh web` 完成认证，或检查 `~/.dsh/.credentials.yaml` / `DEEPSEEK_API_KEY` 环境变量，再回来重新检测。',
+  authCmd: 'dsh web',
+  blurb: '通过 ACP 接入 DeepSeek Harness（复用 ~/.dsh/settings.yaml 全部模型；仅开放完全访问权限）',
+  judgeNote: 'DeepSeek Harness 暂不支持可验证的无工具隔离模式，智能群决策与会话标题请选用其他支持的 Provider。',
+  extraSearchDirs(home, env) {
+    const dirs = [
+      join(home, '.dsh', 'bin'),
+      join(home, '.local', 'bin'),
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+    ];
+    if (process.platform === 'win32') {
+      const appData = env.APPDATA ?? join(home, 'AppData', 'Roaming');
+      const localApp = env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
+      dirs.push(join(appData, 'npm'), join(localApp, 'dsh'), join(home, 'scoop', 'shims'));
+    }
+    return dirs;
+  },
+  configFiles(home) {
+    return [
+      join(home, '.dsh', 'settings.yaml'),
+      join(home, '.dsh', '.credentials.yaml'),
+    ];
+  },
+};
+
 export const ACP_PROVIDER_SPECS: readonly AcpProviderSpec[] = [
   ANTIGRAVITY_ACP_SPEC,
   OPENCODE_ACP_SPEC,
+  DSH_ACP_SPEC,
 ];
 
 export function acpSpecById(id: string): AcpProviderSpec | undefined {

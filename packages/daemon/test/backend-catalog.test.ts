@@ -88,14 +88,14 @@ describe('projectCreatableBackends —— 飞书新建/绑定卡的「可选后�
       expect(ids(mode, () => true)).toEqual(['codex-appserver', 'claude-agent']);
       expect(ids(mode, () => false)).toEqual(['codex-appserver']);
     }
-    expect(ids('full', () => true)).toEqual(['codex-appserver', 'claude-agent', 'antigravity-acp', 'opencode-acp']);
+    expect(ids('full', () => true)).toEqual(['codex-appserver', 'claude-agent', 'antigravity-acp', 'opencode-acp', 'dsh-acp']);
     expect(ids('full', () => false)).toEqual(['codex-appserver']);
   });
 });
 
 describe('可见 catalog 与注册派生（codex + claude-agent + ACP）', () => {
   it('visibleCatalog() 含 codex、claude-agent 与首批 ACP 后端（Web 后端页 / 体检页 / picker 数据源）', () => {
-    expect(visibleCatalog().map((e) => e.id)).toEqual(['codex-appserver', 'claude-agent', 'antigravity-acp', 'opencode-acp']);
+    expect(visibleCatalog().map((e) => e.id)).toEqual(['codex-appserver', 'claude-agent', 'antigravity-acp', 'opencode-acp', 'dsh-acp']);
   });
 
   it('Claude Agent SDK 锁一个版本，开发依赖锁同一个（3.11）', () => {
@@ -105,12 +105,13 @@ describe('可见 catalog 与注册派生（codex + claude-agent + ACP）', () =>
   });
 
   it('catalogBackendIds 与 REGISTRY 配对不破', () => {
-    expect([...catalogBackendIds()].sort()).toEqual(['antigravity-acp', 'claude-agent', 'codex-appserver', 'opencode-acp']);
+    expect([...catalogBackendIds()].sort()).toEqual(['antigravity-acp', 'claude-agent', 'codex-appserver', 'dsh-acp', 'opencode-acp']);
     // 工厂存在：每个 id 都能构造出实例。
     expect(createBackend('codex-appserver').id).toBe('codex-appserver');
     expect(createBackend('claude-agent').id).toBe('claude-agent');
     expect(createBackend('antigravity-acp').id).toBe('antigravity-acp');
     expect(createBackend('opencode-acp').id).toBe('opencode-acp');
+    expect(createBackend('dsh-acp').id).toBe('dsh-acp');
   });
 
   it('createBackend 未注册 id 仍抛错（错误信息含 codex-appserver）', () => {

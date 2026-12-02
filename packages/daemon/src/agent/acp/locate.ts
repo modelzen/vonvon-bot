@@ -63,7 +63,7 @@ function classifySource(executable: string, isExplicit: boolean): AcpBinarySourc
   if (normalized.includes('.app/')) return 'app';
   if (normalized.includes('/homebrew/') || normalized.includes('/opt/homebrew/') || normalized.includes('/usr/local/cellar/')) return 'homebrew';
   if (normalized.includes('/node_modules/') || normalized.includes('/.nvm/') || normalized.includes('/npm/')) return 'npm';
-  if (normalized.includes('/.local/bin/') || normalized.includes('/.opencode/bin/')) return 'standalone';
+  if (normalized.includes('/.local/bin/') || normalized.includes('/.opencode/bin/') || normalized.includes('/.dsh/bin/')) return 'standalone';
   return 'unknown';
 }
 

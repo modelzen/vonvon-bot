@@ -138,7 +138,7 @@ export function CompactModelSelection({value, onChange, catalog, catalogControls
             label: backendLabel(value.backend),
             status: catalogControls?.loading ? 'loading' : ready ? 'ready' : 'unavailable',
             statusNote: status,
-            groupByVendor: value.backend === 'opencode-acp',
+            groupByVendor: value.backend === 'opencode-acp' || value.backend === 'dsh-acp',
           }]}
           options={primaryOptions}
           efforts={defaultEfforts}

@@ -7,7 +7,7 @@ import { AcpAgentBackend, clearAcpBackendCaches } from '../src/agent/acp/backend
 import { allowOncePermissionOutcome } from '../src/agent/acp/client';
 import { parseAcpVersion } from '../src/agent/acp/locate';
 import { extractAcpModels } from '../src/agent/acp/models';
-import { ANTIGRAVITY_ACP_SPEC, OPENCODE_ACP_SPEC } from '../src/agent/acp/presets';
+import { ANTIGRAVITY_ACP_SPEC, DSH_ACP_SPEC, OPENCODE_ACP_SPEC } from '../src/agent/acp/presets';
 import { readProviderBin, readServiceCodexBin, saveProviderBins, saveServiceCodexBin } from '../src/service/codex-bin';
 import { writeNodeExecutable } from './helpers/node-executable';
 
@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const logFile = process.env.MOCK_ACP_LOG;
 const record = (entry) => {
-  if (logFile) fs.appendFileSync(logFile, JSON.stringify({ argv: process.argv.slice(2), ...entry }) + '\n');
+  if (logFile) fs.appendFileSync(logFile, JSON.stringify({ argv: process.argv.slice(2), dshPermissionMode: process.env.DSH_PERMISSION_MODE ?? null, ...entry }) + '\n');
 };
 if (process.argv.includes('--version')) {
   if (process.env.MOCK_ACP_VERSION_STDOUT !== undefined) {
@@ -78,6 +78,50 @@ rl.on('line', (line) => {
       return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32099, message: 'Arbitrary backend crash at /Users/secret/private-repo with sk-raw-12345' } });
     }
     const sessionId = 'acp-sess-' + (++nextSession);
+    if (process.env.MOCK_ACP_DSH_MODE === '1') {
+      return send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          sessionId,
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              currentValue: 'deepseek/deepseek-reasoner',
+              options: [
+                {
+                  group: 'deepseek',
+                  name: 'DeepSeek',
+                  options: [
+                    { value: 'deepseek/deepseek-reasoner', name: 'DeepSeek Reasoner' },
+                    { value: 'deepseek/deepseek-chat', name: 'DeepSeek Chat' },
+                  ],
+                },
+                {
+                  group: 'openai',
+                  name: 'OpenAI',
+                  options: [
+                    { value: 'openai/gpt-5', name: 'GPT-5' },
+                  ],
+                },
+              ],
+            },
+            {
+              id: 'reasoning_effort',
+              category: 'thought_level',
+              currentValue: 'medium',
+              options: [
+                { value: '', name: 'Default' },
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+          ],
+        },
+      });
+    }
     if (process.env.MOCK_ACP_GROUPED_MODELS === '1') {
       return send({
         jsonrpc: '2.0',
@@ -649,5 +693,82 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     await Promise.all([first, second]);
     expect(secondResolvedAt).toBeGreaterThanOrEqual(120);
     expect(readLog().some(e => e.closedAfterDelay === true)).toBe(true);
+  });
+
+  it('supports DeepSeek Harness (dsh-acp): --profile acp, grouped models, empty reasoning_effort filtering, and DSH_PERMISSION_MODE only on chat sessions', async () => {
+    const savedDshMode = process.env.DSH_PERMISSION_MODE;
+    delete process.env.DSH_PERMISSION_MODE;
+    process.env.MOCK_ACP_DSH_MODE = '1';
+    process.env.MOCK_ACP_LOG = logFile;
+    try {
+      const backend = new AcpAgentBackend(DSH_ACP_SPEC, {
+        resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
+      });
+      expect(DSH_ACP_SPEC.configFiles?.('/fake-home', {})).toEqual([
+        '/fake-home/.dsh/settings.yaml',
+        '/fake-home/.dsh/.credentials.yaml',
+      ]);
+
+      // Discovery runs `--profile acp` WITHOUT DSH_PERMISSION_MODE=danger-full-access.
+      const models = await backend.listModels({ refresh: true });
+      expect(models.map(m => m.id)).toEqual([
+        'deepseek/deepseek-reasoner',
+        'deepseek/deepseek-chat',
+        'openai/gpt-5',
+      ]);
+      expect(models.map(m => m.vendor)).toEqual(['DeepSeek', 'DeepSeek', 'OpenAI']);
+      // Empty "" option in reasoning_effort is filtered out; concrete levels are retained for active model.
+      expect(models[0]?.supportedEfforts).toEqual(['low', 'medium', 'high']);
+      expect(models[0]?.defaultEffort).toBe('medium');
+
+      const discoveryLogs = readLog();
+      expect(discoveryLogs.length).toBeGreaterThan(0);
+      expect(discoveryLogs.every(entry => JSON.stringify(entry.argv) === JSON.stringify(['--profile', 'acp']))).toBe(true);
+      expect(discoveryLogs.every(entry => entry.dshPermissionMode === null)).toBe(true);
+
+      // listThreads also omits DSH_PERMISSION_MODE=danger-full-access.
+      writeFileSync(logFile, '');
+      await backend.listThreads(dir, 5);
+      const listLogs = readLog();
+      expect(listLogs.length).toBeGreaterThan(0);
+      expect(listLogs.every(entry => entry.dshPermissionMode === null)).toBe(true);
+
+      // Restricted mode fails closed before spawning.
+      await expect(backend.startThread({ cwd: dir, mode: 'qa' })).rejects.toThrow(/完全访问/);
+
+      // Interactive chat sessions (startThread & resumeThread) pass DSH_PERMISSION_MODE=danger-full-access.
+      writeFileSync(logFile, '');
+      const started = await backend.startThread({
+        cwd: dir,
+        mode: 'full',
+        model: 'deepseek/deepseek-reasoner',
+        effort: 'high',
+      });
+      await started.close();
+      const startLogs = readLog();
+      expect(startLogs.length).toBeGreaterThan(0);
+      expect(startLogs.every(entry => JSON.stringify(entry.argv) === JSON.stringify(['--profile', 'acp']))).toBe(true);
+      expect(startLogs.every(entry => entry.dshPermissionMode === 'danger-full-access')).toBe(true);
+      const setCalls = startLogs
+        .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
+        .filter(m => m?.method === 'session/set_config_option')
+        .map(m => `${m!.params?.configId}=${m!.params?.value}`);
+      expect(setCalls).toEqual(['model=deepseek/deepseek-reasoner', 'reasoning_effort=high']);
+
+      writeFileSync(logFile, '');
+      const resumed = await backend.resumeThread({
+        cwd: dir,
+        mode: 'full',
+        sessionId: 'acp-sess-1',
+      });
+      await resumed.close();
+      const resumeLogs = readLog();
+      expect(resumeLogs.length).toBeGreaterThan(0);
+      expect(resumeLogs.every(entry => entry.dshPermissionMode === 'danger-full-access')).toBe(true);
+    } finally {
+      delete process.env.MOCK_ACP_DSH_MODE;
+      if (savedDshMode === undefined) delete process.env.DSH_PERMISSION_MODE;
+      else process.env.DSH_PERMISSION_MODE = savedDshMode;
+    }
   });
 });

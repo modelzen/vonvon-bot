@@ -37,6 +37,7 @@ const catalogs: Partial<Record<string, ModelCatalog>> = {
   'claude-agent': catalog('claude-agent', [model('haiku'), model('sonnet', 'high')]),
   'antigravity-acp': catalog('antigravity-acp', [model('gemini-4-neon', 'high', false, ['low', 'medium', 'high', 'xhigh'])]),
   'opencode-acp': catalog('opencode-acp', [model('deepseek/deepseek-chat', 'low', false, [])]),
+  'dsh-acp': catalog('dsh-acp', [model('deepseek/deepseek-reasoner', 'high', false, ['low', 'medium', 'high'])]),
 };
 const changed = vi.fn();
 const retry = vi.fn();
@@ -67,6 +68,9 @@ it('selects provider and model across Codex, Claude, Antigravity and OpenCode us
   expect(changed).toHaveBeenLastCalledWith({backend: 'claude-agent', selection: {kind: 'explicit', model: 'sonnet', effort: 'high'}});
   picker().props.onSelect(option('antigravity-acp', 'gemini-4-neon'));
   expect(changed).toHaveBeenLastCalledWith({backend: 'antigravity-acp', selection: {kind: 'explicit', model: 'gemini-4-neon', effort: 'high'}});
+  picker().props.onSelect(option('dsh-acp', 'deepseek/deepseek-reasoner'));
+  expect(changed).toHaveBeenLastCalledWith({backend: 'dsh-acp', selection: {kind: 'explicit', model: 'deepseek/deepseek-reasoner', effort: 'high'}});
+  expect(picker().props.providers.find((p: {id: string; groupByVendor?: boolean}) => p.id === 'dsh-acp')?.groupByVendor).toBe(true);
   picker().props.onSelect(option('opencode-acp', 'deepseek/deepseek-chat'));
   expect(changed).toHaveBeenLastCalledWith({backend: 'opencode-acp', selection: {kind: 'explicit', model: 'deepseek/deepseek-chat', effort: 'low'}});
   // Model without supportedEfforts hides the effort slider.

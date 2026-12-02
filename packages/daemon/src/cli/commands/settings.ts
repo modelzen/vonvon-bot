@@ -2,7 +2,7 @@ import { badArgs, CommandError } from '../command-error';
 import type { z } from 'zod';
 import { settingsGet, settingsSet, settingsAccess } from '../../admin/structured-commands';
 import {
-  agentSectionSchemas, decisionApiProviderLabel, hostSectionSchemas, isKnownJudgeSelection, openIdSchema, projectEditableSchemas, sessionSectionSchemas, sessionThreadIdSchema,
+  BUILTIN_PROVIDERS, DECISION_API_PROVIDERS, agentSectionSchemas, decisionApiProviderLabel, hostSectionSchemas, isKnownJudgeSelection, openIdSchema, projectEditableSchemas, sessionSectionSchemas, sessionThreadIdSchema,
   type Agent, type AgentSettingsView, type DecisionModelsView, type HostSettingsView, type JudgeSelectionView, type Membership, type ProjectSettingsView, type SessionSettingsView,
   type SettingsAction, type SettingsReply, type SettingsScope, type SettingsView, type SmartPromptView,
 } from '@vonvon/protocol';
@@ -217,7 +217,7 @@ function unknownJudge(selection: JudgeSelectionView | undefined): string[] {
 }
 
 /** A judge service by name: Codex and Claude are backends, the rest decision APIs. */
-const providerName = (id: string): string => id === 'codex-appserver' || id === 'claude-agent' ? toolLabel(id) : decisionApiProviderLabel(id);
+const providerName = (id: string): string => (DECISION_API_PROVIDERS as readonly string[]).includes(id) ? decisionApiProviderLabel(id) : toolLabel(id);
 const readonlyNote = (value: SectionView): string => value.access.kind === 'readonly' ? `（只读：${value.access.message}）` : '';
 
 /** `settings get --host`: what the web page's 本机 shows (cli-6-settings 4.2); `runtime` is what the daemon runs with, read only. */
@@ -553,12 +553,9 @@ export async function runSettingsCommentInstructions(source: InstructionSource, 
   print(io, [`已保存。${commentLine(view.commentInstructions)}`, ...warnings], { result: 'saved', warnings, commentInstructions: view.commentInstructions });
 }
 
-const BACKEND_ALIASES: Record<string, string> = {
-  codex: 'codex-appserver',
-  claude: 'claude-agent',
-  antigravity: 'antigravity-acp',
-  opencode: 'opencode-acp',
-};
+const BACKEND_ALIASES: Record<string, string> = Object.fromEntries(
+  BUILTIN_PROVIDERS.map(provider => [provider.tool, provider.backendId]),
+);
 const PURPOSES = ['project', 'session', 'comments', 'titles', 'judge'] as const;
 export type ModelsTarget = { bot?: string; backend?: string; purpose?: string; session?: string; refresh?: boolean; dm?: boolean };
 

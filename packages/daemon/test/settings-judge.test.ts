@@ -158,6 +158,7 @@ describe('judge settings: checks (design 2.4)', () => {
     [{ kind: 'llm', backend: 'claude-agent', model: 'haiku', effort: 'ultra', custom: true }, '当前后端不支持这个推理强度'],
     [{ kind: 'llm', backend: 'gemini', model: 'x', custom: true }, '未知后端'],
     [{ kind: 'llm', backend: 'opencode-acp', model: 'openai/gpt-5', custom: true }, 'OpenCode 暂不支持作为决策判断模型'],
+    [{ kind: 'llm', backend: 'dsh-acp', model: 'deepseek/deepseek-reasoner', custom: true }, 'DeepSeek Harness 暂不支持作为决策判断模型'],
     [{ kind: 'decision', provider: 'Type Safe', model: 'jev-latest' }, '决策模型的 provider 只能是小写字母、数字和 -，40 个字以内'],
     [{ kind: 'decision', provider: 'typesafe', model: 'jev <latest>' }, '模型 ID 不能包含空格、换行、反引号或尖括号。'],
     [{ kind: 'decision', provider: 'openai', model: 'x' }, `没有 openai 这家决策模型，现在有：${decisionProviders().map(p=>`${p.displayName}（${p.id}）`).join('、')}`],

@@ -4,7 +4,7 @@ import {useClient} from '../client-context';
 import {SettingsGroup, SettingsRow} from '../reference/components/system-settings';
 import {Button, InlineNotice} from '../reference/components/ui';
 
-/** Unified executable path editor for any CLI / ACP Provider (Codex, Antigravity, OpenCode). */
+/** Unified executable path editor for any CLI / ACP Provider (Codex, Antigravity, OpenCode, DeepSeek Harness). */
 export function ProviderPathSettings({
   backendId,
   detectedCandidates = [],
