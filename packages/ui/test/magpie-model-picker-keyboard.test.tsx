@@ -187,9 +187,12 @@ it('supports popup-level ArrowDown after clicking a rail button, ignores IME com
   expect(popupDown.preventDefault).toHaveBeenCalledOnce();
   expect(highlightedOption()?.key).toBe('agy:flash');
 
-  // IME composing Enter does not select or close.
-  const composingEnter = keyEvent('Enter', {nativeEvent: {isComposing: true}});
-  searchInput().props.onKeyDown(composingEnter);
+  // IME composing yields ArrowDown, ArrowUp, Escape, and Enter without preventing default.
+  for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Escape']) {
+    const composing = keyEvent(key, {nativeEvent: {isComposing: true}});
+    searchInput().props.onKeyDown(composing);
+    expect(composing.preventDefault).not.toHaveBeenCalled();
+  }
   expect(onSelect).not.toHaveBeenCalled();
   expect(popoverRoot().props.open).toBe(true);
 
@@ -198,4 +201,65 @@ it('supports popup-level ArrowDown after clicking a rail button, ignores IME com
   searchInput().props.onKeyDown(esc);
   expect(esc.preventDefault).toHaveBeenCalledOnce();
   expect(popoverRoot().props.open).toBe(false);
+});
+
+it.each(['success', 'failure'] as const)('restores focus to the trigger button after async autoSave %s re-enables the picker', outcome => {
+  const triggerEl = {disabled: false, focus: vi.fn()} as unknown as HTMLButtonElement;
+  const triggerNode = () => render().find(node => node.type === Popover.Trigger)!;
+
+  // Mount trigger ref and open picker.
+  triggerNode().props.ref(triggerEl);
+  popoverRoot().props.onOpenChange(true);
+  searchInput().props.onChange({target: {value: 'Fixture Flash'}});
+
+  // AutoSave disables the trigger while the RPC is in flight.
+  onSelect.mockImplementationOnce(() => {
+    triggerEl.disabled = true;
+    props = {...props, disabled: true};
+  });
+
+  searchInput().props.onKeyDown(keyEvent('Enter'));
+  expect(onSelect).toHaveBeenCalledOnce();
+  // Trigger is disabled during save so focus must wait instead of firing into a disabled button.
+  expect(triggerEl.focus).not.toHaveBeenCalled();
+
+  // Render the disabled saving state.
+  render();
+  expect(triggerEl.focus).not.toHaveBeenCalled();
+
+  // Save finishes (either updated selection on success or reverted on failure) and re-enables trigger.
+  triggerEl.disabled = false;
+  props = {
+    ...props,
+    disabled: false,
+    ...(outcome === 'success' ? {selectedId: 'agy:flash', selectedProvider: 'antigravity-acp', selectedName: 'Fixture Flash'} : {}),
+  };
+  render();
+  expect(triggerEl.focus).toHaveBeenCalledOnce();
+});
+
+it('restores focus to a remounted trigger when an autoSave revision remounts the picker', () => {
+  const firstTrigger = {disabled: false, focus: vi.fn()} as unknown as HTMLButtonElement;
+  const remountedTrigger = {disabled: false, focus: vi.fn()} as unknown as HTMLButtonElement;
+
+  const triggerNode = () => render().find(node => node.type === Popover.Trigger)!;
+  triggerNode().props.ref(firstTrigger);
+  popoverRoot().props.onOpenChange(true);
+  searchInput().props.onChange({target: {value: 'Fixture Flash'}});
+
+  onSelect.mockImplementationOnce(() => {
+    firstTrigger.disabled = true;
+    props = {...props, disabled: true};
+  });
+  searchInput().props.onKeyDown(keyEvent('Enter'));
+  expect(firstTrigger.focus).not.toHaveBeenCalled();
+
+  // Simulate Editor key={resetKey} unmounting the old picker and mounting a fresh enabled instance.
+  triggerNode().props.ref(null);
+  hooks.state = [];
+  hooks.index = 0;
+  props = {...props, disabled: false, selectedId: 'agy:flash', selectedProvider: 'antigravity-acp', selectedName: 'Fixture Flash'};
+  triggerNode().props.ref(remountedTrigger);
+
+  expect(remountedTrigger.focus).toHaveBeenCalledOnce();
 });

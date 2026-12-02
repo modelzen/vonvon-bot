@@ -6,9 +6,23 @@ import {formatEffortLabel, formatEffortShort} from './decision-helpers';
 import './magpie-model-picker.css';
 
 let pickerIdSequence = 0;
+let pendingKeyboardFocusReturn: {label: string; expiresAt: number} | null = null;
+const FOCUS_RETURN_WINDOW_MS = 10_000;
+
 function scheduleFocus(fn: () => void) {
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fn);
   else fn();
+}
+
+function shouldRestoreFocusToTrigger(trigger: HTMLButtonElement | null, searchInput?: HTMLInputElement | null): trigger is HTMLButtonElement {
+  if (!trigger || trigger.disabled) return false;
+  if (typeof document === 'undefined') return true;
+  const active = document.activeElement;
+  return !active || !active.isConnected || active === document.body || active === document.documentElement || active === trigger || (Boolean(searchInput) && active === searchInput);
+}
+
+function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
+  return Boolean(event.nativeEvent?.isComposing || event.keyCode === 229);
 }
 
 export interface MagpiePickerProvider {
@@ -215,13 +229,31 @@ export function MagpieModelPicker({
   const [query, setQuery] = useState('');
   const [railFilter, setRailFilter] = useState<string>('all');
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const optionElementsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pendingFocusReturnRef = useRef(false);
+  const prevDisabledRef = useRef(disabled);
   const idPrefixRef = useRef<string | null>(null);
   if (idPrefixRef.current === null) idPrefixRef.current = `mp-${++pickerIdSequence}`;
   const idPrefix = idPrefixRef.current;
   const listboxId = `${idPrefix}-listbox`;
+
+  const wasDisabled = prevDisabledRef.current;
+  prevDisabledRef.current = disabled;
+  if (
+    wasDisabled &&
+    !disabled &&
+    (pendingFocusReturnRef.current ||
+      (pendingKeyboardFocusReturn?.label === label && Date.now() <= pendingKeyboardFocusReturn.expiresAt))
+  ) {
+    pendingFocusReturnRef.current = false;
+    scheduleFocus(() => {
+      if (pendingKeyboardFocusReturn?.label === label) pendingKeyboardFocusReturn = null;
+      const trigger = triggerRef.current;
+      if (shouldRestoreFocusToTrigger(trigger, searchInputRef.current)) trigger.focus();
+    });
+  }
 
   const showRail = providers.length > 1;
   const activeFilter = railFilter !== 'all' && providers.some(p => p.id === railFilter) ? railFilter : 'all';
@@ -306,19 +338,57 @@ export function MagpieModelPicker({
     optionElementsRef.current.get(id)?.scrollIntoView?.({block: 'nearest'});
   }
 
+  function handleTriggerRef(el: HTMLButtonElement | null) {
+    triggerRef.current = el;
+    if (
+      el &&
+      !disabled &&
+      !el.disabled &&
+      pendingKeyboardFocusReturn &&
+      pendingKeyboardFocusReturn.label === label &&
+      Date.now() <= pendingKeyboardFocusReturn.expiresAt
+    ) {
+      pendingFocusReturnRef.current = false;
+      pendingKeyboardFocusReturn = null;
+      scheduleFocus(() => {
+        if (shouldRestoreFocusToTrigger(triggerRef.current, searchInputRef.current)) {
+          triggerRef.current.focus();
+        }
+      });
+    }
+  }
+
   function activateOption(opt: MagpiePickerOption, returnFocus = false) {
     if (disabled) return;
     if (opt.needsAction && opt.onAction) {
+      pendingFocusReturnRef.current = false;
+      if (pendingKeyboardFocusReturn?.label === label) pendingKeyboardFocusReturn = null;
       setOpen(false);
       setHighlightedId(null);
       opt.onAction();
       return;
     }
     if (opt.disabled) return;
+    if (returnFocus) {
+      pendingFocusReturnRef.current = true;
+      pendingKeyboardFocusReturn = {label, expiresAt: Date.now() + FOCUS_RETURN_WINDOW_MS};
+    } else {
+      pendingFocusReturnRef.current = false;
+      if (pendingKeyboardFocusReturn?.label === label) pendingKeyboardFocusReturn = null;
+    }
     onSelect(opt);
     setOpen(false);
     setHighlightedId(null);
-    if (returnFocus) scheduleFocus(() => triggerRef.current?.focus());
+    if (returnFocus) {
+      scheduleFocus(() => {
+        const trigger = triggerRef.current;
+        // If autoSave disabled the trigger during save, keep the token armed until re-enabled or remounted.
+        if (!trigger || trigger.disabled) return;
+        pendingFocusReturnRef.current = false;
+        if (pendingKeyboardFocusReturn?.label === label) pendingKeyboardFocusReturn = null;
+        if (shouldRestoreFocusToTrigger(trigger, searchInputRef.current)) trigger.focus();
+      });
+    }
   }
 
   function highlightEdge(edge: 'first' | 'last') {
@@ -340,6 +410,7 @@ export function MagpieModelPicker({
   }
 
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (isImeComposing(event)) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       moveHighlight(1);
@@ -361,7 +432,6 @@ export function MagpieModelPicker({
       return;
     }
     if (event.key === 'Enter') {
-      if (event.nativeEvent?.isComposing) return;
       if (activeOption) {
         event.preventDefault();
         activateOption(activeOption, true);
@@ -371,12 +441,14 @@ export function MagpieModelPicker({
     if (event.key === 'Escape') {
       event.preventDefault();
       handleOpenChange(false);
-      scheduleFocus(() => triggerRef.current?.focus());
+      scheduleFocus(() => {
+        if (shouldRestoreFocusToTrigger(triggerRef.current, searchInputRef.current)) triggerRef.current.focus();
+      });
     }
   }
 
   function handlePopupKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || isImeComposing(event)) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       moveHighlight(event.key === 'ArrowDown' ? 1 : -1);
@@ -387,6 +459,8 @@ export function MagpieModelPicker({
   function handleOpenChange(next: boolean) {
     setOpen(next);
     if (next) {
+      pendingFocusReturnRef.current = false;
+      if (pendingKeyboardFocusReturn?.label === label) pendingKeyboardFocusReturn = null;
       setQuery('');
       // Default to 'all' so user sees every provider, unless only 1 provider exists
       setRailFilter('all');
@@ -402,7 +476,7 @@ export function MagpieModelPicker({
       <div className={`mp-controls${showEffort ? '' : ' mp-controls--single'}`}>
         <Popover.Root open={open} onOpenChange={handleOpenChange}>
           <Popover.Trigger
-            ref={triggerRef}
+            ref={handleTriggerRef}
             className="mp-model-trigger"
             disabled={disabled}
             aria-label={label}
