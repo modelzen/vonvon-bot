@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { sessionModeOf, type Project, type SessionMode } from '../project/registry';
+import { backendIds } from '../agent';
 import { groupBackendId } from '../config/execution';
 import { InvalidGroupInput, SMART_NO_MENTION } from './groups';
 import { SHARE_SECTIONS, type ShareSectionKey } from '../card/usage-cards';
@@ -13,7 +14,7 @@ import type { GroupInvitee } from '../project/lifecycle';
 const inviteeSchema = z.object({ idType: z.enum(['open_id', 'union_id']), id: z.string().min(1).max(200) }).strict();
 export type ProjectTarget = { projectName: string; chatId: string };
 export type CollaborationRequest =
-  | { action: 'createProject'; requestId: string; name: string; directory?: string; /** join this library project instead of making one (project/library.ts) */ project?: string; kind: SessionMode; noMention?: boolean; judge?: GroupDecision; /** who the group is for; left out, the bot's primary admin */ invitee?: GroupInvitee; backend: 'codex-appserver' | 'claude-agent' }
+  | { action: 'createProject'; requestId: string; name: string; directory?: string; /** join this library project instead of making one (project/library.ts) */ project?: string; kind: SessionMode; noMention?: boolean; judge?: GroupDecision; /** who the group is for; left out, the bot's primary admin */ invitee?: GroupInvitee; backend: string }
   | ({ [K in 'project' | 'history']: { action: K } & ProjectTarget }['project' | 'history'])
   | ({ action: 'shareUsage'; sections?: ShareSectionKey[] } & ProjectTarget)
   | ({ action: 'editProject'; expectedRevision: string; directory?: string; /** 换到别的项目: this library project's id */ project?: string; kind?: SessionMode; enabled?: boolean } & ProjectTarget)
@@ -64,6 +65,6 @@ export function parseCollaborationRequest(raw: Record<string, unknown>): Collabo
   if (raw.kind !== undefined && raw.kind !== 'single' && raw.kind !== 'multi' && raw.kind !== 'smart') throw new InvalidGroupInput('会话类型无效');
   if (raw.kind === 'smart' && raw.noMention !== undefined) throw new InvalidGroupInput(SMART_NO_MENTION);
   if (raw.sections !== undefined && (!Array.isArray(raw.sections) || raw.sections.length > SHARE_SECTIONS.length || raw.sections.some(section => typeof section !== 'string' || !SHARE_SECTIONS.some(option => option.key === section)))) throw new InvalidGroupInput('分享区块无效');
-  if (action === 'createProject' && (raw.kind === undefined || !['codex-appserver','claude-agent'].includes(raw.backend as string) || !/^[\w-]{16,50}$/.test(raw.requestId as string) || (!str('name',200) || /[\\/]/.test(raw.name as string) || ['.','..'].includes((raw.name as string).trim())))) throw new InvalidGroupInput('新项目参数无效');
+  if (action === 'createProject' && (raw.kind === undefined || !backendIds().includes(raw.backend as string) || !/^[\w-]{16,50}$/.test(raw.requestId as string) || (!str('name',200) || /[\\/]/.test(raw.name as string) || ['.','..'].includes((raw.name as string).trim())))) throw new InvalidGroupInput('新项目参数无效');
   return raw as CollaborationRequest;
 }

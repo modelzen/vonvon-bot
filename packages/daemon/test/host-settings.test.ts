@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hostViewSchema } from '@vonvon/protocol';
 import { createHostSettings } from '../src/admin/host-settings';
 import { readServiceCodexBin, saveServiceCodexBin } from '../src/service/codex-bin';
 import type { HostSettingsView } from '../src/admin/settings-types';
@@ -86,6 +87,44 @@ describe('Host executable settings', () => {
     expect(readServiceCodexBin(f.appDir)).toBeUndefined();
   });
 
+  it('persists an ACP provider path without turning unset codexBin into explicit null', async () => {
+    const f = await fixture();
+    const agy = join(f.appDir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+    await writeFile(agy, '', { mode: 0o700 });
+
+    const initial = await f.read();
+    expect(readServiceCodexBin(f.appDir)).toBeUndefined();
+
+    // First-time save of an ACP path must leave codexBin unset (undefined), not null.
+    const savedAcp = await f.settings.save({
+      scope: { kind: 'host' },
+      section: 'execution',
+      revision: initial.sections.execution.revision,
+      patch: { providerBins: { 'antigravity-acp': agy } },
+    });
+    expect(savedAcp.kind).toBe('saved');
+    expect(readServiceCodexBin(f.appDir)).toBeUndefined();
+
+    const afterAcp = await f.read();
+    expect(afterAcp.sections.execution.stored.providerBins).toEqual({ 'antigravity-acp': agy });
+
+    // Restoring ACP path to auto-detect still leaves codexBin unset.
+    const restoredAcp = await f.settings.save({
+      scope: { kind: 'host' },
+      section: 'execution',
+      revision: afterAcp.sections.execution.revision,
+      patch: { providerBins: { 'antigravity-acp': null } },
+    });
+    expect(restoredAcp.kind).toBe('saved');
+    expect(readServiceCodexBin(f.appDir)).toBeUndefined();
+
+    // Explicit Codex reset still writes durable null while preserving providerBins.
+    const afterRestore = await f.read();
+    const clearedCodex = await f.save(afterRestore.sections.execution.revision, null);
+    expect(clearedCodex.kind).toBe('saved');
+    expect(readServiceCodexBin(f.appDir)).toBeNull();
+  });
+
   it('s02c1: leaves an old 咖啡一下 route file alone and shows no coffee in the view', async () => {
     const f = await fixture();
     const route = join(f.appDir, 'cli-bridge-route.json');
@@ -155,6 +194,7 @@ describe('global judge model settings', () => {
     const f = await fixture();
     const other = createHostSettings({ appDir: f.appDir });
     const first = await f.read();
+    expect(() => hostViewSchema.parse(first)).not.toThrow();
     expect(Object.keys(first.sections.judge.effective.byProvider).sort()).toEqual(['claude-agent', 'codex-appserver', 'custom', 'openrouter', 'typesafe', 'vercel']);
     expect(first.sections.judge.stored.byProvider).toEqual({});
     const edit = { scope: { kind: 'host' as const }, section: 'judge' as const, revision: first.sections.judge.revision,

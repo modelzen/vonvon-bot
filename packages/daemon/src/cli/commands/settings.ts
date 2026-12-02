@@ -553,7 +553,12 @@ export async function runSettingsCommentInstructions(source: InstructionSource, 
   print(io, [`已保存。${commentLine(view.commentInstructions)}`, ...warnings], { result: 'saved', warnings, commentInstructions: view.commentInstructions });
 }
 
-const BACKEND_ALIASES: Record<string, string> = { codex: 'codex-appserver', claude: 'claude-agent' };
+const BACKEND_ALIASES: Record<string, string> = {
+  codex: 'codex-appserver',
+  claude: 'claude-agent',
+  antigravity: 'antigravity-acp',
+  opencode: 'opencode-acp',
+};
 const PURPOSES = ['project', 'session', 'comments', 'titles', 'judge'] as const;
 export type ModelsTarget = { bot?: string; backend?: string; purpose?: string; session?: string; refresh?: boolean; dm?: boolean };
 

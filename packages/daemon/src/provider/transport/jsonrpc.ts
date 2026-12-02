@@ -183,8 +183,11 @@ export class JsonRpcPeer {
       this.pending.delete(id);
       if (frame.error) {
         const error = frameSchema.safeParse(frame.error);
-        pending.reject(new JsonRpcError(error.success && typeof error.data.message === 'string'
-          ? error.data.message : 'JSON-RPC error'));
+        const message = error.success && typeof error.data.message === 'string'
+          ? error.data.message : 'JSON-RPC error';
+        const code = error.success && typeof error.data.code === 'number' ? error.data.code : undefined;
+        const data = error.success ? error.data.data : undefined;
+        pending.reject(new JsonRpcError(message, code, data));
       } else pending.resolve(frame.result);
       return;
     }
@@ -216,9 +219,14 @@ export class JsonRpcPeer {
 }
 
 export class JsonRpcError extends Error {
-  constructor(message: string) {
+  readonly code?: number;
+  readonly data?: unknown;
+
+  constructor(message: string, code?: number, data?: unknown) {
     super(message);
     this.name = 'JsonRpcError';
+    if (typeof code === 'number') this.code = code;
+    if (data !== undefined) this.data = data;
   }
 }
 

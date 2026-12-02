@@ -8,13 +8,15 @@ import { createAppPreferencesWriter } from '../src/admin/ops';
 import { createSettingsOwner, type SettingsOwnerDeps } from '../src/admin/settings';
 import { parseModelQuery, parseSettingsEdit } from '../src/admin/settings-parse';
 import type { AgentSettingsView, JudgeSelection, ProjectSettingsView } from '../src/admin/settings-types';
-import { addProject, getProjectByName, updateProject } from '../src/project/registry';
+import { addProject, dmChatId, getProjectByName, updateProject } from '../src/project/registry';
+import { prepareNewGroupSettings } from '../src/project/initial-settings';
 import {writeJudgeModels} from '../src/judge/global-models';
+import { createJudge } from '../src/judge/judge';
 import { readSmartPrompt } from '../src/judge/smart-file';
 import { DEFAULT_SMART_PROMPT, JUDGE_CLAUDE_NOTE, JUDGE_CODEX_NOTE, JUDGE_FORMAT_LINES, JUDGE_INPUT_EXAMPLE } from '../src/judge/prompt';
 import { DECISION_FORMAT_LINES, DECISION_INPUT_EXAMPLE, decisionProviders, keyMissingText } from '../src/judge/decision';
 import type { AppConfig } from '../src/config/schema';
-import type { AgentBackend, ModelInfo, ReasoningEffort } from '../src/agent/types';
+import type { AgentBackend, JudgeCall, ModelInfo, ReasoningEffort } from '../src/agent/types';
 
 vi.mock('../src/config/paths', async () => {
   const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
@@ -155,6 +157,8 @@ describe('judge settings: checks (design 2.4)', () => {
     [{ kind: 'llm', model: 'two words', custom: true }, '模型 ID 不能包含空格、换行、反引号或尖括号。'],
     [{ kind: 'llm', backend: 'claude-agent', model: 'haiku', effort: 'ultra', custom: true }, '当前后端不支持这个推理强度'],
     [{ kind: 'llm', backend: 'gemini', model: 'x', custom: true }, '未知后端'],
+    [{ kind: 'llm', backend: 'antigravity-acp', model: 'gemini-4-neon', custom: true }, 'Antigravity 暂不支持作为决策判断模型'],
+    [{ kind: 'llm', backend: 'opencode-acp', model: 'openai/gpt-5', custom: true }, 'OpenCode 暂不支持作为决策判断模型'],
     [{ kind: 'decision', provider: 'Type Safe', model: 'jev-latest' }, '决策模型的 provider 只能是小写字母、数字和 -，40 个字以内'],
     [{ kind: 'decision', provider: 'typesafe', model: 'jev <latest>' }, '模型 ID 不能包含空格、换行、反引号或尖括号。'],
     [{ kind: 'decision', provider: 'openai', model: 'x' }, `没有 openai 这家决策模型，现在有：${decisionProviders().map(p=>`${p.displayName}（${p.id}）`).join('、')}`],
@@ -467,5 +471,159 @@ describe('s25c: a 智能 group has no 免@ in its settings', () => {
     expect(single.identity.kind).toBe('single');
     expect((await o.save({ scope: project, section: 'response', revision: single.sections.response.revision, patch: { noMention: true } })).kind).toBe('saved');
     expect((await getProjectByName('demo'))?.noMention).toBe(true);
+  });
+});
+
+describe('judge capability consistency for non-judge backends', () => {
+  it('rejects non-judge backends in prepareNewGroupSettings and avoids invalid bot effective judge defaults', async () => {
+    const agyModels = [model('gemini-4-neon', ['low', 'medium', 'high'])];
+    backends['antigravity-acp'] = { ...fake('antigravity-acp', agyModels), displayName: 'Antigravity', supportedModes: ['full'] } as unknown as AgentBackend;
+
+    await expect(prepareNewGroupSettings(
+      { backend: 'antigravity-acp', kind: 'smart', judge: { kind: 'llm', backend: 'antigravity-acp', model: 'gemini-4-neon' } },
+      { backendFor: id => backends[id] ?? backends['codex-appserver']!, readKey: async id => secrets[id] },
+    )).rejects.toThrow('Antigravity 暂不支持作为决策判断模型');
+
+    // When a Bot's default execution backend does not support Judge yet, effective judge falls back
+    // to a real judge-capable provider instead of pairing antigravity-acp with Codex's gpt-6-luna.
+    cfg.preferences = { ...cfg.preferences, defaults: { ...cfg.preferences?.defaults, backend: 'antigravity-acp' } };
+    await saveConfig(cfg);
+    const botView = await owner().read(agent) as AgentSettingsView;
+    expect(botView.sections.judge.effective.selection).toEqual({
+      kind: 'llm',
+      backend: 'codex-appserver',
+      model: 'gpt-6-luna',
+      effort: 'low',
+    });
+    expect(botView.judgeByBackend).not.toHaveProperty('antigravity-acp');
+    expect(botView.judgeByBackend).not.toHaveProperty('opencode-acp');
+  });
+
+  it('aligns ACP DM settings view and runtime judge() for both custom native and hosted API host defaults', async () => {
+    const dmId = dmChatId(botId);
+    const dmGroup = {
+      name: '__dm__',
+      chatId: dmId,
+      cwd: botDir(),
+      backend: 'antigravity-acp',
+      kind: 'single' as const,
+      blank: true,
+      smart: true,
+      noMention: true,
+      mode: 'full' as const,
+      network: true,
+      createdAt: Date.now(),
+      dm: { people: {}, useProviderDefault: true as const },
+    };
+    await addProject(dmGroup);
+    cfg.preferences = { ...cfg.preferences, defaults: { ...cfg.preferences?.defaults, backend: 'antigravity-acp' } };
+    delete cfg.preferences.judge;
+    await saveConfig(cfg);
+
+    const claudeCalls: Array<{ model: string; effort?: string }> = [];
+    const codexCalls: Array<{ model: string; effort?: string }> = [];
+    backends['claude-agent'] = {
+      ...fake('claude-agent', LISTS['claude-agent']!),
+      judge: async (call: JudgeCall) => {
+        claudeCalls.push({ model: call.model, effort: call.effort });
+        return { text: '{"decision":"main","reason":"ok"}', cold: false };
+      },
+    } as unknown as AgentBackend;
+    backends['codex-appserver'] = {
+      ...fake('codex-appserver', LISTS['codex-appserver']!),
+      judge: async (call: JudgeCall) => {
+        codexCalls.push({ model: call.model, effort: call.effort });
+        return { text: '{"decision":"main","reason":"ok"}', cold: false };
+      },
+    } as unknown as AgentBackend;
+    backends['antigravity-acp'] = {
+      ...fake('antigravity-acp', [model('gemini-4-neon', ['low', 'medium', 'high'])]),
+      displayName: 'Antigravity',
+      supportedModes: ['full'],
+    } as unknown as AgentBackend;
+
+    // Case 1: Host default is Claude with custom model `fixture-claude`
+    await writeJudgeModels({
+      defaultProvider: 'claude-agent',
+      byProvider: { 'claude-agent': { model: 'fixture-claude', custom: true } },
+    }, paths.appDir);
+    const dmScope = { kind: 'project' as const, botId, projectName: dmId };
+    const view1 = await owner().read(dmScope) as ProjectSettingsView;
+    expect(view1.sections.judge.effective.selection).toEqual({
+      kind: 'llm',
+      backend: 'claude-agent',
+      model: 'fixture-claude',
+    });
+
+    const judge1 = createJudge({
+      backendFor: id => backends[id] ?? backends['codex-appserver']!,
+      judgeModelsRoot: paths.appDir,
+      readPrompt: (appId, chatId) => readSmartPrompt(appId, chatId, botDir()),
+      getSecret: async id => secrets[id],
+    });
+    const res1 = await judge1.judge({
+      appId: botId,
+      botName: 'Vonvon',
+      group: dmGroup,
+      variant: 'dm',
+      message: { id: 'm0', at: Date.now(), from: 'user', name: 'u', text: 'hello' },
+      context: [],
+    });
+    await judge1.shutdown();
+    expect(res1.error).toBeUndefined();
+    expect(res1.backend).toBe('claude-agent');
+    expect(res1.model).toBe('fixture-claude');
+    expect(claudeCalls).toEqual([{ model: 'fixture-claude', effort: undefined }]);
+    expect(codexCalls).toEqual([]);
+
+    // Case 2: Host default is TypeSafe hosted API with custom model `fixture-hosted`
+    secrets = { 'typesafe-api-key': 'ts_TESTKEY0000' };
+    await writeJudgeModels({
+      defaultProvider: 'typesafe',
+      byProvider: { typesafe: { model: 'fixture-hosted', custom: true } },
+    }, paths.appDir);
+    const view2 = await owner().read(dmScope) as ProjectSettingsView;
+    expect(view2.sections.judge.effective.selection).toEqual({
+      kind: 'decision',
+      provider: 'typesafe',
+      model: 'fixture-hosted',
+    });
+
+    const fetchBodies: Array<{ model?: string }> = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      fetchBodies.push(JSON.parse(String(init?.body ?? '{}')) as { model?: string });
+      return new Response(JSON.stringify({
+        model: 'fixture-hosted',
+        answers: {
+          decision: {
+            choice: 'main',
+            probabilities: { skip: 0.1, main: 0.9 },
+            confidence: 0.8,
+          },
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const judge2 = createJudge({
+      backendFor: id => backends[id] ?? backends['codex-appserver']!,
+      judgeModelsRoot: paths.appDir,
+      readPrompt: (appId, chatId) => readSmartPrompt(appId, chatId, botDir()),
+      getSecret: async id => secrets[id],
+      fetch: mockFetch,
+    });
+    const res2 = await judge2.judge({
+      appId: botId,
+      botName: 'Vonvon',
+      group: dmGroup,
+      variant: 'dm',
+      message: { id: 'm0', at: Date.now(), from: 'user', name: 'u', text: 'hello' },
+      context: [],
+    });
+    await judge2.shutdown();
+    expect(res2.error).toBeUndefined();
+    expect(res2.provider).toBe('typesafe');
+    expect(res2.model).toBe('fixture-hosted');
+    expect(fetchBodies).toHaveLength(1);
+    expect(fetchBodies[0]?.model).toBe('fixture-hosted');
+    expect(codexCalls).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { DEFAULT_BACKEND_ID, type PermissionMode } from './types';
+import { ACP_PROVIDER_SPECS } from './acp/presets';
 
 /**
  * 后端 catalog —— 后端的「元数据 + 管理面驱动」单一真源（依赖类型/体积/检测/安装/
@@ -116,6 +117,19 @@ export const BACKEND_CATALOG: readonly BackendCatalogEntry[] = [
     supportedModes: ['qa', 'write', 'full'],
     blurb: 'Claude Code（SDK 按需下载，复用本机登录；qa/write 走 OS 沙箱，能力较 Codex 精简）',
   },
+  ...ACP_PROVIDER_SPECS.map((spec): BackendCatalogEntry => ({
+    id: spec.id,
+    agentFamily: spec.tool,
+    displayName: spec.displayName,
+    access: 'acp',
+    dep: {
+      kind: 'external-cli',
+      detectHint: spec.installHint,
+      installCmd: spec.installCmd,
+    },
+    supportedModes: spec.supportedModes,
+    blurb: spec.blurb,
+  })),
 ];
 
 /**

@@ -1,9 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ApplicationCrashes, ApplicationService, BotDiagnostics, CrashPause, DesktopSnapshot, Job, LockHeld, ServiceActionReport, ToolState } from '@vonvon/protocol';
 import { createBackend } from '../agent';
+import { ACP_PROVIDER_SPECS } from '../agent/acp/presets';
+import { resolveAcpBinary } from '../agent/acp/locate';
 import { cachedClaudeLogin, type ClaudeLogin } from '../agent/claude-agent/login';
 import { probeClaudeSandbox } from '../agent/claude-agent/sandbox-probe';
+import { codexCandidates } from '../agent/codex-appserver/locate';
 import { CODEX_MIN_VERSION, CODEX_VERIFIED_VERSION, classifyCodexVersion } from '../agent/codex-appserver/version';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { managedCommand, managedToolCommand } from '../environment/tool-command';
 import type { AdminService } from '../admin/service';
 import { paths } from '../config/paths';
@@ -108,7 +113,7 @@ export async function createSnapshotStore(options: {
   let forceFollowUp = false;
   let closed = false;
   const readTools = options.readTools ?? (async (refresh = false): Promise<ToolState[]> => {
-    const [codex, claude, sandbox] = await Promise.all([
+    const [codex, claude, sandbox, acpTools] = await Promise.all([
       Promise.resolve().then(() => options.service.codexSetup?.({ refresh })).catch((error: unknown) => ({
         installation: 'unknown' as const, authentication: 'unknown' as const, version: null,
         message: error instanceof Error ? error.message : 'Codex 状态检测失败，请重新检测。',
@@ -116,16 +121,90 @@ export async function createSnapshotStore(options: {
       createBackend('claude-agent').doctor({ force: true }).catch(() => undefined),
       // Linux only: two PATH scans and one 8 ms bwrap run, cheaper than the Codex processes above.
       probeClaudeSandbox().catch(() => undefined),
+      Promise.all(ACP_PROVIDER_SPECS.map(async (spec): Promise<ToolState> => {
+        const res = resolveAcpBinary(spec);
+        const backend = createBackend(spec.id);
+        const probe = await backend.doctor({ force: refresh, permissions: false }).catch(() => undefined);
+        const installed = probe?.ok === true;
+        // On periodic 60s polls avoid cold-spawning heavy ACP model probes; use cached models/login or explicit refresh.
+        let authState: ToolState['authentication'] = 'unknown';
+        let message: string | undefined = installed ? undefined : (probe?.hint ?? spec.installHint);
+        if (installed) {
+          if (backend.peekModels?.()?.length) {
+            authState = 'signedIn';
+          } else if (refresh && backend.loginStatus) {
+            const login = await backend.loginStatus({ refresh: true }).catch(() => undefined);
+            if (login) {
+              authState = login.state;
+              if (login.state !== 'signedIn' && login.state !== 'notRequired') message = login.message;
+            }
+          } else if (backend.lastModelError?.()) {
+            const err = backend.lastModelError()!;
+            authState = /login|sign.?in|unauthor|401|credential/i.test(err) ? 'signedOut' : 'unknown';
+            message = err;
+          }
+        }
+        const configPath = spec.configFiles?.(homedir(), process.env)[0];
+        return {
+          tool: spec.tool as ToolState['tool'],
+          backendId: spec.id,
+          displayName: spec.displayName,
+          access: 'acp',
+          supportedModes: [...spec.supportedModes],
+          installation: installed ? 'installed' : 'missing',
+          authentication: authState,
+          version: probe?.version ?? null,
+          executable: res.executable,
+          ...(res.candidates.length > 1 ? { candidates: res.candidates } : {}),
+          source: res.source,
+          ...(configPath ? { configPath } : {}),
+          installHint: spec.installHint,
+          authHint: spec.authHint,
+          ...(message ? { message } : {}),
+        };
+      })),
     ]);
     // The login is not probed here: the probe starts a ~250 MB Claude CLI, and this runs every
     // 60 s even when no window is open. build() lays the cached answer over it.
     const compatibility = codex?.installation === 'installed' ? { status: classifyCodexVersion(codex.version), minimum: CODEX_MIN_VERSION, verified: CODEX_VERIFIED_VERSION } : undefined;
     // A managed copy is on no PATH: the setup steps name what starts it (0.9.0 Linux acceptance).
-    const codexCommand = codex && 'executable' in codex && codex.executable ? managedCommand(codex.executable, root) : undefined;
+    const codexExec = codex && 'executable' in codex && typeof codex.executable === 'string' ? codex.executable : null;
+    const codexCommand = codexExec ? managedCommand(codexExec, root) : undefined;
     const claudeCommand = managedToolCommand('claude', root);
+    const codexFound = codexCandidates();
+    const codexConfigPath = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml');
     return [
-      { tool: 'codex', installation: codex?.installation ?? 'unknown', authentication: codex?.authentication ?? 'unknown', version: codex?.version ?? null, ...(codex?.message ? { message: codex.message } : {}), ...(compatibility ? { compatibility } : {}), ...(codexCommand ? { command: codexCommand } : {}) },
-      { tool: 'claude', installation: claude ? (claude.ok ? 'installed' : claude.depState === 'not-installed' || claude.depState === 'external-missing' ? 'missing' : 'unknown') : 'unknown', authentication: 'unknown', version: claude?.version ?? null, ...(claude?.hint ? { message: claude.hint } : {}), ...(sandbox ? { sandbox } : {}), ...(claudeCommand ? { command: claudeCommand } : {}) },
+      {
+        tool: 'codex',
+        backendId: 'codex-appserver',
+        displayName: 'Codex',
+        access: 'app-server',
+        supportedModes: ['qa', 'write', 'full'],
+        installation: codex?.installation ?? 'unknown',
+        authentication: codex?.authentication ?? 'unknown',
+        version: codex?.version ?? null,
+        ...(codexExec ? { executable: codexExec } : {}),
+        ...(codexFound.length > 1 ? { candidates: codexFound } : {}),
+        configPath: codexConfigPath,
+        ...(codex?.message ? { message: codex.message } : {}),
+        ...(compatibility ? { compatibility } : {}),
+        ...(codexCommand ? { command: codexCommand } : {}),
+      },
+      {
+        tool: 'claude',
+        backendId: 'claude-agent',
+        displayName: 'Claude',
+        access: 'sdk',
+        supportedModes: ['qa', 'write', 'full'],
+        installation: claude ? (claude.ok ? 'installed' : claude.depState === 'not-installed' || claude.depState === 'external-missing' ? 'missing' : 'unknown') : 'unknown',
+        authentication: 'unknown',
+        version: claude?.version ?? null,
+        configPath: join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json'),
+        ...(claude?.hint ? { message: claude.hint } : {}),
+        ...(sandbox ? { sandbox } : {}),
+        ...(claudeCommand ? { command: claudeCommand } : {}),
+      },
+      ...acpTools,
     ];
   });
   async function build(committed?: (snapshot: DesktopSnapshot) => void): Promise<void> {
