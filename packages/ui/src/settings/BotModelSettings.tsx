@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import type {AgentSettingsView, ModelCatalog, SettingsReply, GlobalTitlePolicy} from '@vonvon/protocol';
+import {NATIVE_JUDGE_BACKEND_IDS, type AgentSettingsView, type ModelCatalog, type SettingsReply, type GlobalTitlePolicy} from '@vonvon/protocol';
 import {useClient} from '../client-context';
 import {SettingsGroup, SettingsRow} from '../reference/components/system-settings';
 import {Button, InlineNotice, Toggle} from '../reference/components/ui';
@@ -14,23 +14,24 @@ type Save = (section: 'titles' | 'comments', patch: object, revision: string) =>
 
 // Model choice leads; one surface per setting, with only actionable labels.
 export function BotTitleSettings({view, save}: {view: AgentSettingsView; save: Save}) {
-  const {catalogs, refresh} = useBotModelCatalogs(view.scope.botId, 'titles');
+  const {catalogs, refreshing, refresh} = useBotModelCatalogs(view.scope.botId, 'titles');
   return <section className="bot-model-settings bot-title-settings" id={settingAnchor('新会话标题')} aria-label="会话标题">
     <Editor title="会话标题" section={view.sections.titles} autoSave hideEffects save={(patch, revision) => save('titles', patch, revision)}
       renderLayout={editor => <>{editor.content}</>}
-      render={(draft, set, disabled) => <TitleFields policy={draft.policy} catalogs={catalogs} disabled={disabled} onRetry={() => void refresh()}
+      render={(draft, set, disabled) => <TitleFields policy={draft.policy} catalogs={catalogs} disabled={disabled} refreshing={refreshing} onRetry={() => void refresh()}
         onChange={policy => set({policy})}/>}/>
   </section>;
 }
 
-export function TitleFields({policy, catalogs, disabled, onChange, onRetry}: {
-  policy: GlobalTitlePolicy; catalogs: Partial<Record<string, ModelCatalog>>; disabled: boolean;
+export function TitleFields({policy, catalogs, disabled, refreshing, onChange, onRetry}: {
+  policy: GlobalTitlePolicy; catalogs: Partial<Record<string, ModelCatalog>>; disabled: boolean; refreshing?: boolean;
   onChange: (value: GlobalTitlePolicy) => void; onRetry: () => void;
 }) {
   const remembered = useRef<Extract<GlobalTitlePolicy, {enabled: true}> | undefined>(undefined);
   const [choosing, setChoosing] = useState(false);
   useEffect(() => {if (policy.enabled) {remembered.current = policy; setChoosing(false);}}, [policy]);
-  const initial = nativeModelProviders.flatMap(provider => {
+  const titleProviders = nativeModelProviders.filter(provider => (NATIVE_JUDGE_BACKEND_IDS as readonly string[]).includes(provider.id));
+  const initial = titleProviders.flatMap(provider => {
     const catalog = catalogs[provider.id];
     if (!catalog || catalog.backend !== provider.id || catalog.state === 'unavailable') return [];
     const models = catalog.models.filter(model => !model.hidden);
@@ -47,19 +48,19 @@ export function TitleFields({policy, catalogs, disabled, onChange, onRetry}: {
       disabled={disabled} onChange={event => {if (disabled) return;
         if (!event.target.checked) {setChoosing(false); if (policy.enabled) onChange({enabled: false});}
         else if (enable) onChange(enable); else setChoosing(true);}}/>}/>
-    {(policy.enabled || choosing) && <NativeModelPicker label="标题模型" value={value} catalogs={catalogs} allowCustom disabled={disabled} onRetry={onRetry}
+    {(policy.enabled || choosing) && <NativeModelPicker label="标题模型" value={value} catalogs={catalogs} providerIds={NATIVE_JUDGE_BACKEND_IDS} disabled={disabled} refreshing={refreshing} onRetry={onRetry}
       onChange={next => {if (disabled || next.selection.kind !== 'explicit') return;
         onChange({enabled: true, backend: next.backend, model: next.selection.model, effort: next.selection.effort});}}/>}
   </>;
 }
 
 export function BotCommentSettings({view, save, refresh}: {view: AgentSettingsView; save: Save; refresh: () => Promise<void>}) {
-  const {catalogs, refresh: refreshCatalogs} = useBotModelCatalogs(view.scope.botId, 'comments');
+  const {catalogs, refreshing, refresh: refreshCatalogs} = useBotModelCatalogs(view.scope.botId, 'comments');
   return <details className="agent-settings-disclosure bot-model-settings" id={settingAnchor('云文档评论')}>
     <summary><span>云文档评论</span></summary>
     <Editor title="评论模型" section={view.sections.comments} autoSave hideEffects save={(patch, revision) => save('comments', patch, revision)}
       renderLayout={editor => <div id={settingAnchor('评论模型')}>{editor.content}</div>}
-      render={(draft, set, disabled, _commit, resetKey) => <NativeModelPicker key={resetKey} label="评论模型" value={draft} catalogs={catalogs} allowDefault disabled={disabled}
+      render={(draft, set, disabled, _commit, resetKey) => <NativeModelPicker key={resetKey} label="评论模型" value={draft} catalogs={catalogs} allowDefault disabled={disabled} refreshing={refreshing}
         onRetry={() => void refreshCatalogs()} onChange={next => {if (!disabled) set({...draft, ...next});}}/>}/>
     <CommentRulesEditor key={view.scope.botId} view={view} refresh={refresh}/>
   </details>;

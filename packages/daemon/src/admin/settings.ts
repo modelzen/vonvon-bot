@@ -4,12 +4,12 @@ import { adminCandidates } from './admin-candidates';
 import { ToolRefusal } from '../agent/entry/tools';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { DEFAULT_DM_SMART_RULES, FULL_ACCESS_WARNING, JUDGE_SELECTION_KINDS, decisionEndpointProblem } from '@vonvon/protocol';
+import { DEFAULT_DM_SMART_RULES, FULL_ACCESS_WARNING, JUDGE_SELECTION_KINDS, backendLabel, decisionEndpointProblem } from '@vonvon/protocol';
 import type { AgentBackend, ModelInfo, ReasoningEffort } from '../agent/types';
 import { backendIds } from '../agent';
 import { parseModelId } from '../agent/model-id';
 import { permissionTable, PermissionInputError, tableEnv, tierInfo, TIER_NETWORK } from '../agent/permission';
-import { getCompletionReminderConfig, getMaxConcurrentRuns, getPendingPolicy, getRunIdleTimeoutMs, getSessionTitleConfig, getSessionTitleEfforts, type AppConfig, type AppPreferences } from '../config/schema';
+import { acceptsBackendEffort, getCompletionReminderConfig, getMaxConcurrentRuns, getPendingPolicy, getRunIdleTimeoutMs, getSessionTitleConfig, getSessionTitleEfforts, type AppConfig, type AppPreferences } from '../config/schema';
 import { paths } from '../config/paths';
 import { admitDirectorySettings, resolveProjectsRootDir } from '../config/directories';
 import { botBackendId, groupBackendId, groupPermission, resolveCommentsExecution, resolveModelPreference, resolveProjectModelAccess, projectModelAllowed, projectSpeedAllowed } from '../config/execution';
@@ -20,7 +20,7 @@ import { currentCommentInstructions, DEFAULT_COMMENT_INSTRUCTIONS, saveCommentIn
 import { voiceView } from '../voice/view';
 import { keyStatus } from './secrets';
 import { DECISION_FORMAT_LINES, DECISION_INPUT_EXAMPLE, decisionProvider, decisionProviders, keyMissingText } from '../judge/decision';
-import { DECISION_PROVIDER_ID, parseStoredJudge, resolveJudgeModel, judgeBackendId } from '../judge/model';
+import { DECISION_PROVIDER_ID, effectiveJudgeLayers, isJudgeCapableBackend, parseStoredJudge, resolveJudgeModel, judgeBackendId } from '../judge/model';
 import { JUDGE_CLAUDE_NOTE, JUDGE_CODEX_NOTE, JUDGE_FORMAT_LINES, JUDGE_INPUT_EXAMPLE } from '../judge/prompt';
 import { readSmartPrompt, SMART_MAX_CHARS, SmartPromptError, composeSmartRules, resolveSmartRules, rulesFromSmartPrompt } from '../judge/smart-file';
 import type { JudgeSelectionStored } from '../judge/types';
@@ -129,9 +129,13 @@ const agentEffects: {
 };
 /** What else each backend's judge model sees (`smartPrompt.backendNote`). */
 const JUDGE_NOTES: Record<string, string> = { 'codex-appserver': JUDGE_CODEX_NOTE, 'claude-agent': JUDGE_CLAUDE_NOTE };
+/** Native execution backends that currently support smart-mode judgement. */
+function judgeBackendIds(): string[] {
+  return backendIds().filter(isJudgeCapableBackend);
+}
 /** A stored judge setting, or nothing when unset or unusable (the judge ignores those too). */
 function storedJudge(value: unknown): JudgeSelectionStored | undefined {
-  return parseStoredJudge(value, backendIds()).value;
+  return parseStoredJudge(value, judgeBackendIds()).value;
 }
 function isDecisionSelection(value: T.JudgeSelectionView | undefined): boolean {
   if (!value || (value.kind !== 'decision' && value.kind !== 'provider')) return false;
@@ -163,14 +167,15 @@ function selection(model?: string, effort?: ReasoningEffort, custom?: boolean): 
 function applySelection(target: {
   model?: string;
   effort?: ReasoningEffort;
-}, value: T.ModelSelection): void {
+}, value: T.ModelSelection, effortless = false): void {
   if (value.kind === 'default') {
     delete target.model;
     delete target.effort;
   }
   else {
     target.model = value.model;
-    target.effort = value.effort;
+    if (effortless) delete target.effort;
+    else target.effort = value.effort;
   }
 }
 function agentData(cfg: AppConfig): T.AgentSections {
@@ -426,11 +431,11 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
    * checked against the catalog, only by parseModelId (and stored trimmed), and its
    * effort only against the backend protocol; `allowCustom` is off where hand-typed
    * ids are not offered (comments). */
-  async function validateSelection(backend: string, value: T.ModelSelection, allowCustom = false): Promise<T.ModelSelection> {
+  async function validateSelection(backend: string, value: T.ModelSelection, allowCustom = false): Promise<{ selection: T.ModelSelection; effortless: boolean; catalog?: ModelInfo[] }> {
     if (!backendIds().includes(backend))
       throw new SettingsInputError('未知后端');
     if (value.kind === 'default')
-      return value;
+      return { selection: value, effortless: false };
     if (value.custom) {
       if (!allowCustom)
         throw new SettingsInputError('这里不能手填模型 ID');
@@ -439,7 +444,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
         throw new SettingsInputError(parsed.message);
       if (backend === 'claude-agent' && !getSessionTitleEfforts(backend).includes(value.effort))
         throw new SettingsInputError('当前后端不支持这个推理强度');
-      return { ...value, model: parsed.id };
+      return { selection: { ...value, model: parsed.id }, effortless: false };
     }
     const catalog = await models({
       botId,
@@ -447,9 +452,14 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
       purpose: 'project'
     });
     const model = catalog.models.find(item => item.id === value.model);
-    if (!model || model.hidden || !model.supportedEfforts.includes(value.effort))
+    if (!model || model.hidden || (model.supportedEfforts.length > 0 && !model.supportedEfforts.includes(value.effort)))
       throw new SettingsInputError('模型或推理强度不在当前后端支持列表中，请刷新模型列表');
-    return value;
+    const effortless = model.supportedEfforts.length === 0;
+    return {
+      selection: effortless ? { ...value, effort: model.defaultEffort } : value,
+      effortless,
+      catalog: catalog.models,
+    };
   }
   async function validateSpeed(tier: T.SpeedSetting['tier'], backend: string, modelId?: string, custom = false, cwd?: string, group?: Project): Promise<void> {
     if (backend !== 'codex-appserver') throw new SettingsInputError('速度档位仅支持 Codex');
@@ -509,6 +519,8 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
     const backend = value.backend ?? layerBackend;
     if (!backendIds().includes(backend))
       throw new SettingsInputError('未知后端');
+    if (!judgeBackendIds().includes(backend))
+      throw new SettingsInputError(`${backendLabel(backend)} 暂不支持作为决策判断模型`);
 
     const stored: JudgeSelectionStored = { kind: 'llm', backend, model: id.id, ...(value.effort ? { effort: value.effort } : {}) };
     if (backend === 'claude-agent' && value.effort && !getSessionTitleEfforts(backend).includes(value.effort))
@@ -541,8 +553,9 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
   /** What a group on `backend` judges with (design 2.5), as a selection. */
   function judgeEffective(backend: string, layers: { group?: JudgeSelectionStored; bot?: JudgeSelectionStored }): T.AgentSections['judge'] {
     const active = layers.group ?? layers.bot;
-    const actualBackend = judgeBackendId(backend, layers.group ?? (layers.bot?.kind === 'llm' ? undefined : layers.bot));
-    const { model, effort, provider } = resolveJudgeModel(actualBackend, layers, peekModels(actualBackend));
+    const effectiveLayers = effectiveJudgeLayers(backend, layers);
+    const actualBackend = judgeBackendId(backend, effectiveLayers.group ?? (effectiveLayers.bot?.kind === 'llm' ? undefined : effectiveLayers.bot));
+    const { model, effort, provider } = resolveJudgeModel(actualBackend, effectiveLayers, peekModels(actualBackend));
     if (active?.kind === 'provider' && !layers.group) return { selection: active };
     return { selection: provider ? { kind: 'decision', provider, model } : { kind: 'llm', backend: actualBackend, model, ...(effort ? { effort } : {}) } };
   }
@@ -681,10 +694,13 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
       sections.judge.effective = judgeEffective(botJudge?.kind === 'llm' ? botJudge.backend : botBackendId(cfg.preferences), { bot: botJudge });
       const botDecides = isDecisionSelection(sections.judge.effective.selection);
       const judgeByBackend: NonNullable<T.AgentSettingsView['judgeByBackend']> = {};
-      for (const id of backendIds()) {
-        const judgeBackend = judgeBackendId(id, botJudge?.kind === 'llm' ? undefined : botJudge);
-        const { model, effort, provider, modelSource } = resolveJudgeModel(judgeBackend, { bot: botJudge }, peekModels(judgeBackend));
-        judgeByBackend[id] = { model, ...(effort ? { effort } : {}), ...(provider ? { provider } : {}), source: modelSource === 'bot' ? 'bot' : 'default' };
+      for (const id of judgeBackendIds()) {
+        const effectiveLayers = effectiveJudgeLayers(id, { bot: botJudge });
+        const judgeBackend = judgeBackendId(id, effectiveLayers.group ?? (effectiveLayers.bot?.kind === 'llm' ? undefined : effectiveLayers.bot));
+        const { model, effort, provider, modelSource } = resolveJudgeModel(judgeBackend, effectiveLayers, peekModels(judgeBackend));
+        if (model.trim()) {
+          judgeByBackend[id] = { model, ...(effort ? { effort } : {}), ...(provider ? { provider } : {}), source: modelSource === 'bot' ? 'bot' : 'default' };
+        }
       }
       const text = await instructions.read();
       const roles = getAppRoleSnapshot(botId, cfg.accounts.app.tenant);
@@ -910,19 +926,19 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
             case 'comments': {
               const backend = e.patch.backend ?? resolveCommentsExecution(p).backend;
               const choice = e.patch.selection ?? selection(p.comments?.model, p.comments?.effort);
-              await validateSelection(backend, choice);
+              const validated = await validateSelection(backend, choice);
               // An inherited backend stays inherited: only a chosen one is written (s36d2).
               p.comments = {
                 ...p.comments,
                 ...(e.patch.backend !== undefined ? { backend } : {})
               };
-              applySelection(p.comments, choice);
+              applySelection(p.comments, validated.selection, validated.effortless);
               break;
             }
             case 'titles': {
               const legacy = Object.entries(e.patch.byBackend ?? {})[0];
               const policy = e.patch.policy ?? (legacy && (legacy[1].enabled ? { ...legacy[1], backend: legacy[0] } : { enabled: false as const }));
-              if (!policy || policy.enabled && (!backendIds().includes(policy.backend) || !getSessionTitleEfforts(policy.backend).includes(policy.effort)))
+              if (!policy || policy.enabled && (!backendIds().includes(policy.backend) || !isJudgeCapableBackend(policy.backend) || !acceptsBackendEffort(policy.backend, policy.effort)))
                 throw new SettingsInputError('标题后端或推理强度无效');
               p.sessionTitles = { ...p.sessionTitles, policy: { ...p.sessionTitles?.policy, ...policy } };
               break;
@@ -957,28 +973,32 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
         check(await sectionRaw(initial, e.section), e.revision);
         const original = await projectSettings(initial);
         let admittedWorkspace: ProjectWorkspace | undefined;
-        const proposedAccess = e.section === 'modelAccess' ? { ...original.modelAccess, ...e.patch } : undefined;
-        if (proposedAccess) {
+        const modelAccessConfirmFull = e.section === 'modelAccess' ? e.patch.confirmFullAccess === true : false;
+        const modelAccessPatch = e.section === 'modelAccess'
+          ? (() => { const { confirmFullAccess: _confirm, ...rest } = e.patch; return rest; })()
+          : undefined;
+        const proposedAccess = modelAccessPatch ? { ...original.modelAccess, ...modelAccessPatch } : undefined;
+        if (proposedAccess && modelAccessPatch) {
           // Optional policies and defaults belong to a provider, even when two
           // providers happen to expose the same model ID.
           if (proposedAccess.backend !== original.modelAccess.backend) {
-            if (!('modelEfforts' in e.patch)) delete proposedAccess.modelEfforts;
-            if (!('modelServiceTiers' in e.patch)) delete proposedAccess.modelServiceTiers;
-            if (!('defaultModel' in e.patch)) proposedAccess.defaultModel = proposedAccess.models[0];
-            if (!('defaultEffort' in e.patch)) delete proposedAccess.defaultEffort;
+            if (!('modelEfforts' in modelAccessPatch)) delete proposedAccess.modelEfforts;
+            if (!('modelServiceTiers' in modelAccessPatch)) delete proposedAccess.modelServiceTiers;
+            if (!('defaultModel' in modelAccessPatch)) proposedAccess.defaultModel = proposedAccess.models[0];
+            if (!('defaultEffort' in modelAccessPatch)) delete proposedAccess.defaultEffort;
           }
           // Editors can submit full maps containing removed-model residue.
           // Drop only unselected keys; selected policies still need validation.
           if (proposedAccess.modelEfforts) proposedAccess.modelEfforts = Object.fromEntries(Object.entries(proposedAccess.modelEfforts).filter(([id]) => proposedAccess.models.includes(id)));
           if (proposedAccess.modelServiceTiers) proposedAccess.modelServiceTiers = Object.fromEntries(Object.entries(proposedAccess.modelServiceTiers).filter(([id]) => proposedAccess.models.includes(id)));
         }
-        if (proposedAccess && !('defaultModel' in e.patch) && !proposedAccess.models.includes(proposedAccess.defaultModel ?? '')) {
+        if (proposedAccess && modelAccessPatch && !('defaultModel' in modelAccessPatch) && !proposedAccess.models.includes(proposedAccess.defaultModel ?? '')) {
           proposedAccess.defaultModel = proposedAccess.models[0];
           proposedAccess.defaultEffort = undefined;
         }
-        if (proposedAccess && 'defaultModel' in e.patch && !('defaultEffort' in e.patch) && e.patch.defaultModel !== original.modelAccess.defaultModel)
+        if (proposedAccess && modelAccessPatch && 'defaultModel' in modelAccessPatch && !('defaultEffort' in modelAccessPatch) && modelAccessPatch.defaultModel !== original.modelAccess.defaultModel)
           proposedAccess.defaultEffort = undefined;
-        if (proposedAccess && !('defaultEffort' in e.patch) && proposedAccess.defaultModel && proposedAccess.defaultEffort && !(proposedAccess.modelEfforts?.[proposedAccess.defaultModel] ?? proposedAccess.efforts).includes(proposedAccess.defaultEffort))
+        if (proposedAccess && modelAccessPatch && !('defaultEffort' in modelAccessPatch) && proposedAccess.defaultModel && proposedAccess.defaultEffort && !(proposedAccess.modelEfforts?.[proposedAccess.defaultModel] ?? proposedAccess.efforts).includes(proposedAccess.defaultEffort))
           proposedAccess.defaultEffort = (proposedAccess.modelEfforts?.[proposedAccess.defaultModel] ?? proposedAccess.efforts)[0];
         const allowedCatalog = proposedAccess ? await validateModelAccess(proposedAccess, original.modelAccess) : undefined;
         if (e.section === 'workspace') {
@@ -1035,10 +1055,24 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
               break;
             case 'modelAccess': {
               const previousBackend = groupBackendId(p);
-              const currentTier = groupPermission(p).tier;
+              const currentPerm = groupPermission(p);
+              const currentTier = currentPerm.tier;
+              const wasFull = currentPerm.effect.mode === 'full';
+              const nextBackend = proposedAccess!.backend;
+              const nextSupported = deps.backendFor(nextBackend).supportedModes ?? ['qa', 'write', 'full'];
+              const needsFullUpgrade = !nextSupported.includes(currentTier) || !nextSupported.includes(currentPerm.effect.mode);
+              if (needsFullUpgrade && !modelAccessConfirmFull) {
+                throw new SettingsInputError(`${backendLabel(nextBackend)} 仅支持「完全访问」权限档位；切换前请明确确认将本群权限升级为「完全访问」`);
+              }
               p.modelAccess = proposedAccess!;
-              p.backend = p.modelAccess.backend;
-              if (groupBackendId(p) !== previousBackend) {
+              p.backend = nextBackend;
+              if (needsFullUpgrade) {
+                delete p.custom;
+                p.mode = 'full';
+                p.network = TIER_NETWORK.full;
+                turnedFull = !wasFull;
+                additionalEffects = effect(['permission'], 'session-rebind', '已同时将本群权限升级为「完全访问」，下一轮起生效');
+              } else if (groupBackendId(p) !== previousBackend) {
                 delete p.custom;
                 p.mode = currentTier;
                 p.network = TIER_NETWORK[currentTier];
@@ -1110,8 +1144,8 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
             case 'model': {
               if (!e.patch.selection)
                 throw new SettingsInputError('缺少模型选择');
-              const chosen = await validateSelection(groupBackendId(p), e.patch.selection, true);
-              if (p.modelAccess && (chosen.kind === 'default' || !projectModelAllowed(p, groupBackendId(p), chosen.model, chosen.effort, peekModels(groupBackendId(p))))) throw new SettingsInputError('请从本群允许的模型与 Effort 中选择');
+              const { selection: chosen, effortless, catalog } = await validateSelection(groupBackendId(p), e.patch.selection, true);
+              if (p.modelAccess && (chosen.kind === 'default' || !projectModelAllowed(p, groupBackendId(p), chosen.model, effortless ? undefined : chosen.effort, peekModels(groupBackendId(p)) ?? catalog))) throw new SettingsInputError('请从本群允许的模型与 Effort 中选择');
               if (chosen.kind === 'default') {
                 delete p.defaultModel;
                 delete p.defaultEffort;
@@ -1119,11 +1153,13 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
               }
               else {
                 p.defaultModel = chosen.model;
-                p.defaultEffort = chosen.effort;
+                if (effortless) delete p.defaultEffort;
+                else p.defaultEffort = chosen.effort;
                 p.defaultModelCustom = chosen.custom === true;
                 if (p.modelAccess) {
                   p.modelAccess.defaultModel = chosen.model;
-                  p.modelAccess.defaultEffort = chosen.effort;
+                  if (effortless) delete p.modelAccess.defaultEffort;
+                  else p.modelAccess.defaultEffort = chosen.effort;
                 }
               }
               break;
@@ -1174,10 +1210,10 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
           }
           if (!e.patch.selection)
             throw new SettingsInputError('缺少模型选择');
-          const chosen = await validateSelection(s.backend, e.patch.selection, true);
+          const { selection: chosen, effortless, catalog } = await validateSelection(s.backend, e.patch.selection, true);
           const group = await readChatProject(s.chatId);
-          if (group?.modelAccess && (chosen.kind === 'default' || !projectModelAllowed(group, s.backend, chosen.model, chosen.effort, peekModels(s.backend)))) throw new SettingsInputError('请从本群允许的模型与 Effort 中选择');
-          applySelection(s, chosen);
+          if (group?.modelAccess && (chosen.kind === 'default' || !projectModelAllowed(group, s.backend, chosen.model, effortless ? undefined : chosen.effort, peekModels(s.backend) ?? catalog))) throw new SettingsInputError('请从本群允许的模型与 Effort 中选择');
+          applySelection(s, chosen, effortless);
           if (chosen.kind === 'default')
             delete s.modelCustom;
           else

@@ -12,8 +12,9 @@ import { JUDGE_PROVIDERS, effectiveJudgeModels, readJudgeModels, writeJudgeModel
 import { getSecret } from '../config/keystore';
 import { requireDecisionKey } from '../project/initial-settings';
 import { freezeGroupJudgeReferences } from '../project/judge-snapshots';
-import { decisionEndpointProblem } from '@vonvon/protocol';
-import { readServiceCodexBin, saveServiceCodexBin } from '../service/codex-bin';
+import { backendLabel, decisionEndpointProblem, isAcpBackendId } from '@vonvon/protocol';
+import { readProviderBins, readServiceCodexBin, saveProviderBins, saveServiceCodexBin } from '../service/codex-bin';
+import { clearAcpBackendCaches } from '../agent/acp/backend';
 import { fallbackWorkingDirectory } from '../platform/fallback-cwd';
 import type { ApplyEffect, HostSettings, HostSettingsView, SettingsSave, SettingsSectionView } from './settings-types';
 
@@ -33,14 +34,15 @@ export function createHostSettings(options: {
   const judgeEffect: ApplyEffect = { fields: ['byProvider', 'defaultProvider'], when: 'next-message', detail: '新群聊使用此默认值，已有群聊保持各自的决策模型。' };
   async function view(): Promise<HostSettingsView> {
     const stored = readServiceCodexBin(appDir);
+    const providerBins = readProviderBins(appDir);
     const judge = await readJudgeModels(appDir);
     return {
       scope: { kind: 'host' },
       sections: {
         execution: {
-          stored: { codexBin: stored ?? null },
-          effective: { codexBin: runningCodexBin },
-          revision: createHash('sha256').update(JSON.stringify({ configured: stored !== undefined, codexBin: stored ?? null })).digest('hex'),
+          stored: { codexBin: stored ?? null, ...(Object.keys(providerBins).length ? { providerBins } : {}) },
+          effective: { codexBin: runningCodexBin, ...(Object.keys(providerBins).length ? { providerBins } : {}) },
+          revision: createHash('sha256').update(JSON.stringify({ configured: stored !== undefined, codexBin: stored ?? null, providerBins })).digest('hex'),
           access: options.readonly
             ? { kind: 'readonly', reason: 'preview', message: '只读预览不能更改执行程序，请先启动 daemon。' }
             : { kind: 'writable' },
@@ -56,7 +58,12 @@ export function createHostSettings(options: {
           apply: [judgeEffect],
         },
       },
-      runtime: { codexBin: runningCodexBin, fallbackCwd: fallbackWorkingDirectory(), platform: process.platform },
+      runtime: {
+        codexBin: runningCodexBin,
+        ...(Object.keys(providerBins).length ? { providerBins } : {}),
+        fallbackCwd: fallbackWorkingDirectory(),
+        platform: process.platform,
+      },
     };
   }
   const section = (current: HostSettingsView, name: 'execution' | 'judge'): SettingsSectionView =>
@@ -64,6 +71,9 @@ export function createHostSettings(options: {
       : { scope: { kind: 'host' }, section: name, value: current.sections.judge };
   async function validateJudge(value: JudgeModels, prior: JudgeModels): Promise<string | undefined> {
     const selected = value.defaultProvider ?? 'codex-appserver';
+    if (isAcpBackendId(selected) && !value.byProvider[selected]?.model?.trim()) {
+      return `请先为 ${backendLabel(selected)} 选择决策模型后再设为默认。`;
+    }
     if (decisionProvider(selected) || (value.byProvider.typesafe && JSON.stringify(value.byProvider.typesafe)!==JSON.stringify(prior.byProvider.typesafe))) {
       try { await requireDecisionKey(decisionProvider(selected) ? selected : 'typesafe', options.getSecret, async () => value); }
       catch (error) { return error instanceof Error ? error.message : '无法验证决策模型密钥'; }
@@ -90,11 +100,11 @@ export function createHostSettings(options: {
       }
       if (choice.effort && !acceptsBackendEffort(provider, choice.effort)) return `${provider} 不支持这个 Effort`;
       if (choice.custom) continue;
-      const catalog = await discoverProviderModels(provider as 'codex-appserver' | 'claude-agent');
-      if (!catalog.models.length) return `${provider} 的实时模型列表不可用；手填模型请启用 custom`;
+      const catalog = await discoverProviderModels(provider);
+      if (!catalog.models.length) return catalog.message || `${provider} 的实时模型列表不可用`;
       const info = catalog.models.find(item => item.id === choice.model && !item.hidden);
       if (!info) return `${provider} 的可用列表没有这个模型`;
-      if (choice.effort && !info.supportedEfforts.includes(choice.effort)) return '这个模型不支持所选 Effort';
+      if (choice.effort && (!info.supportedEfforts.length || !info.supportedEfforts.includes(choice.effort))) return '这个模型不支持所选 Effort';
     }
   }
   return {
@@ -136,22 +146,52 @@ export function createHostSettings(options: {
         }
         if (current.sections.execution.access.kind === 'readonly') return { kind: 'unavailable', reason: current.sections.execution.access };
         const value = edit.patch.codexBin;
-        if (value === undefined) return { kind: 'rejected', fields: [{ field: 'codexBin', message: '请选择执行程序或恢复自动查找。' }] };
-        if (readServiceCodexBin(appDir) === value) return { kind: 'saved', section: section(current, 'execution'), effects: [] };
-        if (current.sections.execution.revision !== edit.revision) return { kind: 'conflict', current: section(current, 'execution') };
-        if (value !== null) {
-          if (!isAbsolute(value) || /[\r\n\0]/.test(value)) return { kind: 'rejected', fields: [{ field: 'codexBin', message: '执行程序必须是有效的绝对文件路径。' }] };
+        const nextProviderBins = edit.patch.providerBins;
+        if (value === undefined && nextProviderBins === undefined) return { kind: 'rejected', fields: [{ field: 'codexBin', message: '请选择执行程序或恢复自动查找。' }] };
+        const existingProviderBins = readProviderBins(appDir);
+        const codexUnchanged = value === undefined || readServiceCodexBin(appDir) === value;
+        const providersUnchanged = nextProviderBins === undefined
+          || Object.entries(nextProviderBins).every(([k, v]) => (k === 'codex-appserver' ? readServiceCodexBin(appDir) === v : (existingProviderBins[k] ?? null) === v));
+        const unchanged = codexUnchanged && providersUnchanged;
+        if (!unchanged && current.sections.execution.revision !== edit.revision) return { kind: 'conflict', current: section(current, 'execution') };
+        const validateExecutablePath = async (field: string, binPath: string | null): Promise<SettingsSave | undefined> => {
+          if (binPath === null) return undefined;
+          if (!isAbsolute(binPath) || /[\r\n\0]/.test(binPath)) {
+            return { kind: 'rejected', fields: [{ field, message: '执行程序必须是有效的绝对文件路径。' }] };
+          }
           try {
-            if (!(await stat(value)).isFile()) throw new Error('not a file');
-            await access(value, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
+            if (!(await stat(binPath)).isFile()) throw new Error('not a file');
+            await access(binPath, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
           } catch {
-            return { kind: 'rejected', fields: [{ field: 'codexBin', message: '所选执行程序不存在或不可执行，请重新选择。' }] };
+            return { kind: 'rejected', fields: [{ field, message: '所选执行程序不存在或不可执行，请重新选择。' }] };
+          }
+          return undefined;
+        };
+        if (value !== undefined) {
+          const problem = await validateExecutablePath('codexBin', value);
+          if (problem) return problem;
+        }
+        if (nextProviderBins !== undefined) {
+          for (const [providerId, binPath] of Object.entries(nextProviderBins)) {
+            if (!/^[a-z][a-z0-9-]{0,79}$/.test(providerId)) {
+              return { kind: 'rejected', fields: [{ field: 'providerBins', message: `无效的 Provider ID：${providerId}` }] };
+            }
+            const problem = await validateExecutablePath(`providerBins.${providerId}`, binPath);
+            if (problem) return problem;
           }
         }
+        if (unchanged) return { kind: 'saved', section: section(current, 'execution'), effects: [] };
         current = await view();
         if (current.sections.execution.revision !== edit.revision) return { kind: 'conflict', current: section(current, 'execution') };
-        saveServiceCodexBin(value, appDir);
-        return { kind: 'saved', section: section(await view(), 'execution'), effects: [effect] };
+        if (value !== undefined) saveServiceCodexBin(value, appDir);
+        if (nextProviderBins !== undefined) {
+          saveProviderBins(nextProviderBins, appDir);
+          for (const providerId of Object.keys(nextProviderBins)) clearAcpBackendCaches(providerId);
+        }
+        const appliedEffect: ApplyEffect = nextProviderBins !== undefined && value === undefined
+          ? { fields: ['providerBins'], when: 'immediate', detail: '已保存 Provider 路径设置，重新检测后立即生效。' }
+          : effect;
+        return { kind: 'saved', section: section(await view(), 'execution'), effects: [appliedEffect] };
       });
       writes = run.catch(() => undefined);
       return run;

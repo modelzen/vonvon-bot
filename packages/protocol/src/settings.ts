@@ -176,7 +176,11 @@ export const projectSectionSchemas = {
 };
 export const sessionSectionSchemas = { model: z.object({ selection }), speed: sessionSpeed };
 export const hostSectionSchemas = {
-  execution: z.object({ codexBin: z.string().nullable() }),
+  execution: z.object({
+    codexBin: z.string().nullable(),
+    /** Optional per-provider executable overrides keyed by backend ID (e.g. `antigravity-acp`, `opencode-acp`, `dsh-acp`). */
+    providerBins: z.record(z.string(), z.string().nullable()).optional(),
+  }),
   judge: z.object({ defaultProvider: z.enum(JUDGE_PROVIDER_IDS).optional(), byProvider: z.record(z.string(), z.object({ model: z.string().trim().min(1).max(1000), effort: effort.optional(), custom: z.boolean().optional(), endpoint: z.string().trim().max(2048).optional() })) }),
 };
 
@@ -404,6 +408,7 @@ export const hostViewSchema = z.object({
   sections: sections(hostSectionSchemas).partial({ judge: true }),
   runtime: z.object({
     codexBin: z.string().nullable(),
+    providerBins: z.record(z.string(), z.string().nullable()).optional(),
     fallbackCwd: z.string(),
     platform: z.string(),
   }),
@@ -463,6 +468,11 @@ editablePatches.agent.titles = z.union([
   agentSectionSchemas.titles.partial().strict(),
   z.object({byBackend: z.record(z.string(), title).refine(value => Object.keys(value).length === 1 && Object.keys(value).every(key => !['__proto__', 'constructor', 'prototype'].includes(key)))}).strict(),
 ]);
+// Switching a restricted group to a full-access-only backend requires explicit atomic confirmation.
+editablePatches.project.modelAccess = projectEditableSchemas.modelAccess
+  .extend({ confirmFullAccess: z.boolean() })
+  .partial()
+  .strict();
 export const editSchema = z
   .object({
     scope,
@@ -590,6 +600,8 @@ export const modelCatalogSchema = z.object({
   source: z.literal("backend-provided"),
   observedAt: z.string(),
   error: z.string().optional(),
+  /** Non-fatal provider context (e.g., Codex custom model_provider routing guidance). */
+  note: z.string().max(2000).optional(),
   titleEfforts: z.array(effort),
   models: z.array(
     z.object({
@@ -601,6 +613,8 @@ export const modelCatalogSchema = z.object({
       isDefault: z.boolean(),
       hidden: z.boolean(),
       serviceTiers: z.array(z.object({ id: z.string(), name: z.string(), description: z.string() })).optional(),
+      source: z.string().max(160).optional(),
+      vendor: z.string().max(80).optional(),
     }),
   ),
 });

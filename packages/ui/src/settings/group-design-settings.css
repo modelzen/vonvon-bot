@@ -170,4 +170,35 @@
 
 .gd-provider-discovery { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--color-text-secondary); font-size: 12px; line-height: 1.6; }
 
+.gd-acp-permission-confirm {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--color-status-warning) 45%, var(--color-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-status-warning) 7%, var(--color-surface));
+}
+.gd-acp-permission-confirm__text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--color-text);
+}
+.gd-acp-permission-confirm__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text);
+  cursor: pointer;
+}
+.gd-acp-permission-confirm__check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--color-accent);
+  flex: none;
+}
+
 .gd-conversation-section{display:grid;gap:16px;min-width:0}

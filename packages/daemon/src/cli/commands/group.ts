@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import {
-  commandSchema, conversationCopy, FULL_ACCESS_WARNING, groupIdSchema, modeToConversation, replyModeSchema, toolSchema,
+  backendIdToTool, commandSchema, conversationCopy, FULL_ACCESS_WARNING, groupIdSchema, modeToConversation, replyModeSchema, toolSchema,
   type Agent, type AgentId, type CollaborationReply, type Conversation, type DesktopSnapshot, type FolderChoice, type GroupId, type LibraryProject, type Membership, type ProjectRecord,
 } from '@vonvon/protocol';
 import {
@@ -198,11 +198,10 @@ export async function runGroupBind(rawGroupId: string, options: BindOptions, io:
 
 /** A bound group as `group show / create / set` print it; `response` (免@) comes from the snapshot, none for 智能. */
 export type GroupView = { groupId: string; name: string; folder: string; tool: string; conversation: Conversation; response?: 'all' | 'mention'; enabled: boolean; revision: string };
-const TOOLS: Readonly<Record<string, string>> = { 'codex-appserver': 'codex', 'claude-agent': 'claude' };
 function groupView(record: ProjectRecord, response: 'all' | 'mention' | undefined): GroupView {
   const conversation = modeToConversation(record.kind);
   return {
-    groupId: record.chatId, name: record.name, folder: record.cwd, tool: TOOLS[record.backend] ?? record.backend, conversation,
+    groupId: record.chatId, name: record.name, folder: record.cwd, tool: backendIdToTool(record.backend), conversation,
     ...(conversation === 'smart' || response === undefined ? {} : { response }), enabled: record.enabled, revision: record.revision,
   };
 }

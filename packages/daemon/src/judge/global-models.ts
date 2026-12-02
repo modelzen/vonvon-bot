@@ -68,7 +68,12 @@ export function defaultProviderChoice(provider: JudgeProvider): JudgeModelChoice
 }
 
 export function effectiveJudgeModels(stored: JudgeModels): JudgeModels {
-  return { defaultProvider: defaultJudgeProvider(stored), byProvider: Object.fromEntries(JUDGE_PROVIDERS.map(provider => [provider, stored.byProvider[provider] ?? defaultProviderChoice(provider)])) };
+  const entries: Array<[string, JudgeModelChoice]> = [];
+  for (const provider of JUDGE_PROVIDERS) {
+    const choice = stored.byProvider[provider] ?? defaultProviderChoice(provider);
+    if (choice.model.trim().length > 0) entries.push([provider, choice]);
+  }
+  return { defaultProvider: defaultJudgeProvider(stored), byProvider: Object.fromEntries(entries) };
 }
 
 export async function resolveProviderChoice(provider: JudgeProvider, root = paths.appDir): Promise<JudgeModelChoice> {

@@ -1,6 +1,6 @@
 import {ChevronDown, RefreshCw} from 'lucide-react';
 import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
-import {DECISION_API_PROVIDERS, JUDGE_PROVIDER_IDS, decisionApiProviderLabel, decisionEndpointProblem, type HostSettingsView, type SecretService, type SettingsReply} from '@vonvon/protocol';
+import {DECISION_API_PROVIDERS, JUDGE_PROVIDER_IDS, NATIVE_JUDGE_BACKEND_IDS, decisionApiProviderLabel, decisionEndpointProblem, type HostSettingsView, type SecretService, type SettingsReply} from '@vonvon/protocol';
 import {useActiveDevice, useClient} from '../client-context';
 import {placeOf, updateServerText} from '../device-copy';
 import {SettingsGroup, SettingsRow} from '../reference/components/system-settings';
@@ -51,8 +51,8 @@ function DecisionConnections({services, children, action}: {services?: SecretSer
 
 /** A single default selection for newly created groups; existing groups keep their own choice. `place`: where the key
  * is kept, 本机 or 「X」上 (`placeOf`). */
-export function DecisionProviderFields({value, defaults, catalogs, services, disabled, onChange, onOpenProviders, onManageKey, customKeyContent, keyContent, keyUses, keyAction, modelAction, place = '本机'}: {
-  value: Configuration; defaults: Configuration; catalogs: DecisionCatalogs; services?: SecretService[]; disabled: boolean; place?: string;
+export function DecisionProviderFields({value, defaults, catalogs, services, disabled, refreshing, onRefresh, onChange, onOpenProviders, onManageKey, customKeyContent, keyContent, keyUses, keyAction, modelAction, place = '本机'}: {
+  value: Configuration; defaults: Configuration; catalogs: DecisionCatalogs; services?: SecretService[]; disabled: boolean; refreshing?: boolean; onRefresh?: () => void; place?: string;
   onChange: (value: Configuration) => void; onOpenProviders?: () => void; onManageKey?: (provider?: string) => void;
   customKeyContent?: ReactNode; keyContent?: ReactNode; keyUses?: ReactNode; keyAction?: ReactNode; modelAction?: ReactNode;
 }) {
@@ -74,8 +74,8 @@ export function DecisionProviderFields({value, defaults, catalogs, services, dis
   const keyState: DecisionKeyState = service?.status === 'set' ? 'ready' : service?.status ?? (services ? 'unreadable' : 'loading');
   return <>
     <SettingsGroup label="默认决策模型" action={modelAction}>
-      <div id={settingAnchor(decisionProviderSection())}><span id={settingAnchor(decisionProviderSection('codex-appserver'))}/><span id={settingAnchor(decisionProviderSection('claude-agent'))}/><DecisionPicker value={provider && profile ? {provider, ...profile} : undefined} catalogs={catalogs} jevModels={service?.models} decisionServices={decisionServices}
-        keyState={keyState} context="global" disabled={disabled} onOpenProviders={onOpenProviders} onManageKey={onManageKey}
+      <div id={settingAnchor(decisionProviderSection())}>{NATIVE_JUDGE_BACKEND_IDS.map(id => <span key={id} id={settingAnchor(decisionProviderSection(id))}/>)}<DecisionPicker value={provider && profile ? {provider, ...profile} : undefined} catalogs={catalogs} jevModels={service?.models} decisionServices={decisionServices}
+        keyState={keyState} context="global" disabled={disabled} refreshing={refreshing} onRefresh={onRefresh} onOpenProviders={onOpenProviders} onManageKey={onManageKey}
         onChange={selection => {
           if (disabled || !JUDGE_PROVIDER_IDS.some(provider => provider === selection.provider)) return;
           const {provider: selected, ...profile} = selection;
@@ -103,7 +103,7 @@ export function DecisionProviderSettings({services, onOpenProviders, onManageKey
   const client = useClient();
   const where = useActiveDevice();
   const [view, setView] = useState<HostSettingsView>();
-  const {catalogs, refresh: refreshCatalogs} = useDecisionCatalogs();
+  const {catalogs, refreshing: catalogsRefreshing, refresh: refreshCatalogs} = useDecisionCatalogs();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const serial = useRef(0);
@@ -140,7 +140,7 @@ export function DecisionProviderSettings({services, onOpenProviders, onManageKey
         return undefined;
       }}
       renderLayout={editor => <div className="decision-model-editor" data-writable={section.access.kind === 'writable'}>{editor.content}</div>}
-      render={(value, change, disabled) => <DecisionProviderFields place={placeOf(where)} value={value} defaults={section.effective} catalogs={catalogs} services={services} disabled={disabled} onChange={change} onOpenProviders={onOpenProviders} onManageKey={onManageKey} customKeyContent={customKeyContent} keyContent={keyContent} keyUses={keyUses} keyAction={keyAction} modelAction={modelAction}/>}/>
+      render={(value, change, disabled) => <DecisionProviderFields place={placeOf(where)} value={value} defaults={section.effective} catalogs={catalogs} services={services} disabled={disabled} refreshing={catalogsRefreshing} onRefresh={() => void refreshCatalogs()} onChange={change} onOpenProviders={onOpenProviders} onManageKey={onManageKey} customKeyContent={customKeyContent} keyContent={keyContent} keyUses={keyUses} keyAction={keyAction} modelAction={modelAction}/>}/>
       : <><SettingsGroup label="Provider 配置"><SettingsRow title={loading ? '正在读取配置…' : '当前服务暂不支持统一配置'} description={loading ? undefined : updateServerText(where)}/></SettingsGroup><DecisionConnections services={services} action={keyAction}>{keyContent}{customKeyContent && <DecisionServiceDisclosure provider="custom" service={services?.find(service => service.provider === 'custom')}>{customKeyContent}</DecisionServiceDisclosure>}{keyUses}</DecisionConnections></>}
   </>;
 }
