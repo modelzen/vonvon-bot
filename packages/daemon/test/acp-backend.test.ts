@@ -6,6 +6,7 @@ import { discoverProviderModels } from '../src/admin/model-catalog';
 import { AcpAgentBackend, clearAcpBackendCaches } from '../src/agent/acp/backend';
 import { allowOncePermissionOutcome } from '../src/agent/acp/client';
 import { parseAcpVersion } from '../src/agent/acp/locate';
+import { extractAcpModels } from '../src/agent/acp/models';
 import { ANTIGRAVITY_ACP_SPEC, OPENCODE_ACP_SPEC } from '../src/agent/acp/presets';
 import { readProviderBin, readServiceCodexBin, saveProviderBins, saveServiceCodexBin } from '../src/service/codex-bin';
 import { writeNodeExecutable } from './helpers/node-executable';
@@ -480,6 +481,55 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
       'model=reasoner-pro',
       'thought_level=high',
     ]);
+
+    // Verify per-session model selection NEVER mutates the shared catalog's default model or leaks efforts onto other models.
+    const cachedAfterSession = await backend.listModels();
+    const basicAfter = cachedAfterSession.find(m => m.id === 'base-fast');
+    const reasonerAfter = cachedAfterSession.find(m => m.id === 'reasoner-pro');
+    expect(basicAfter).toMatchObject({ isDefault: true, supportedEfforts: [] });
+    expect(reasonerAfter).toMatchObject({ isDefault: false, supportedEfforts: ['low', 'medium', 'high'] });
+
+    // Verify extractAcpModels scopes thought_level strictly to verified models (active model + explicit availableModels variants).
+    const extracted = extractAcpModels({
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'gemini-4-neon',
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+            { value: 'gemini-pro-orchestrator', name: 'Orchestrator' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          category: 'thought_level',
+          currentValue: 'high',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+            { value: 'xhigh', name: 'Extra' },
+          ],
+        },
+      ],
+      models: {
+        availableModels: [
+          { modelId: 'gemini-4-neon-low' },
+          { modelId: 'gemini-4-neon-medium' },
+          { modelId: 'gemini-4-neon-high' },
+          { modelId: 'gemini-4-neon-xhigh' },
+          { modelId: 'claude-opus-5-5-low' },
+          { modelId: 'claude-opus-5-5-medium' },
+          { modelId: 'claude-opus-5-5-high' },
+          { modelId: 'gemini-pro-orchestrator' },
+        ],
+      },
+    }, 'Google');
+    expect(extracted.models.find(m => m.id === 'gemini-4-neon')?.supportedEfforts).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(extracted.models.find(m => m.id === 'claude-opus-5-5')?.supportedEfforts).toEqual(['low', 'medium', 'high']);
+    expect(extracted.models.find(m => m.id === 'gemini-pro-orchestrator')?.supportedEfforts).toEqual([]);
   });
 
   it('retries numeric JSON-RPC -32603 without code text and classifies ACP -32000 Authentication required cleanly', async () => {

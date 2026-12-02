@@ -6,7 +6,7 @@ import { runSetupChild } from '../codex-appserver/managed-install';
 import type { ModelInfo, ReasoningEffort } from '../types';
 import { AcpClient, denyAllPermissionOutcome } from './client';
 import { fileFingerprint } from './locate';
-import type { AcpConfigOption, AcpConfigOptionEntry, AcpProviderSpec, AcpSessionNewResult } from './types';
+import type { AcpAvailableModel, AcpConfigOption, AcpConfigOptionEntry, AcpProviderSpec, AcpSessionNewResult } from './types';
 
 const DISCOVERY_TIMEOUT_MS = 25_000;
 const RETRY_DELAY_MS = 600;
@@ -17,6 +17,7 @@ export interface AcpCatalogState {
     model?: string;
     thoughtLevel?: string;
   };
+  currentModelId?: string;
   supportedEfforts?: ReasoningEffort[];
   currentThoughtLevel?: ReasoningEffort;
   authError?: string;
@@ -97,6 +98,25 @@ function flattenConfigOptions(entries?: readonly AcpConfigOptionEntry[]): Flatte
   return out;
 }
 
+const KNOWN_EFFORT_SUFFIXES: readonly ReasoningEffort[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/** Derive per-model verified efforts from legacy `availableModels` variant suffixes (e.g. `claude-opus-5-5-high`). */
+function verifiedEffortsFromAvailableModels(
+  baseIds: readonly string[],
+  availableModels: readonly AcpAvailableModel[] | undefined,
+  knownEfforts: readonly ReasoningEffort[],
+): Map<string, ReasoningEffort[]> {
+  const out = new Map<string, ReasoningEffort[]>();
+  if (!availableModels?.length || !baseIds.length) return out;
+  const order = [...new Set([...knownEfforts, ...KNOWN_EFFORT_SUFFIXES])];
+  const availableIds = new Set(availableModels.map(item => item.modelId?.trim()).filter((id): id is string => Boolean(id)));
+  for (const baseId of baseIds) {
+    const matched = order.filter(effort => availableIds.has(`${baseId}-${effort}`));
+    if (matched.length > 0) out.set(baseId, matched);
+  }
+  return out;
+}
+
 /** Extract normalized Vonvon ModelInfo[] from ACP session/new configOptions or legacy models payload. */
 export function extractAcpModels(
   session: Pick<AcpSessionNewResult, 'configOptions' | 'models'>,
@@ -110,41 +130,54 @@ export function extractAcpModels(
     .map(opt => opt.value)
     .filter(validEffort);
   const currentThoughtLevel = validEffort(thoughtOpt?.currentValue) ? thoughtOpt.currentValue : undefined;
-  const defaultEffort: ReasoningEffort = currentThoughtLevel
+  const activeDefaultEffort: ReasoningEffort = currentThoughtLevel
     ?? (supportedEfforts.includes('medium') ? 'medium' : supportedEfforts[0] ?? 'medium');
 
   const models: ModelInfo[] = [];
   const flattenedModels = flattenConfigOptions(modelOpt?.options);
+  let activeModelId: string | undefined;
   if (flattenedModels.length) {
-    const currentId = modelOpt?.currentValue;
+    const currentId = modelOpt?.currentValue?.trim() || undefined;
+    activeModelId = currentId ?? flattenedModels[0]?.value.trim();
+    const baseIds = flattenedModels.map(opt => opt.value.trim()).filter(Boolean);
+    const verifiedByModel = verifiedEffortsFromAvailableModels(baseIds, session.models?.availableModels, supportedEfforts);
     for (let i = 0; i < flattenedModels.length; i++) {
       const opt = flattenedModels[i]!;
       const id = opt.value.trim();
       if (!id) continue;
+      const isCurrent = currentId ? id === currentId : i === 0;
+      const modelEfforts = isCurrent
+        ? [...supportedEfforts]
+        : [...(verifiedByModel.get(id) ?? [])];
+      const modelDefaultEffort: ReasoningEffort = isCurrent
+        ? activeDefaultEffort
+        : (modelEfforts.includes('medium') ? 'medium' : modelEfforts[0] ?? 'medium');
       models.push({
         id,
         displayName: opt.name?.trim() || id,
         description: opt.description?.trim() ?? '',
-        supportedEfforts: [...supportedEfforts],
-        defaultEffort,
-        isDefault: currentId ? id === currentId : i === 0,
+        supportedEfforts: modelEfforts,
+        defaultEffort: modelDefaultEffort,
+        isDefault: isCurrent,
         hidden: false,
         vendor: inferModelVendor(id, opt.groupName || opt.groupId || fallbackVendor),
       });
     }
   } else if (session.models?.availableModels?.length) {
-    const currentId = session.models.currentModelId;
+    const currentId = session.models.currentModelId?.trim() || undefined;
+    activeModelId = currentId ?? session.models.availableModels[0]?.modelId?.trim();
     for (let i = 0; i < session.models.availableModels.length; i++) {
       const raw = session.models.availableModels[i]!;
       const id = raw.modelId?.trim();
       if (!id) continue;
+      const isCurrent = currentId ? id === currentId : i === 0;
       models.push({
         id,
         displayName: raw.name?.trim() || id,
         description: raw.description?.trim() ?? '',
-        supportedEfforts: [...supportedEfforts],
-        defaultEffort,
-        isDefault: currentId ? id === currentId : i === 0,
+        supportedEfforts: isCurrent ? [...supportedEfforts] : [],
+        defaultEffort: isCurrent ? activeDefaultEffort : 'medium',
+        isDefault: isCurrent,
         hidden: false,
         vendor: inferModelVendor(id, fallbackVendor),
       });
@@ -161,6 +194,7 @@ export function extractAcpModels(
       ...(modelOpt?.id ? { model: modelOpt.id } : {}),
       ...(thoughtOpt?.id ? { thoughtLevel: thoughtOpt.id } : {}),
     },
+    ...(activeModelId ? { currentModelId: activeModelId } : {}),
     supportedEfforts,
     ...(currentThoughtLevel ? { currentThoughtLevel } : {}),
   };

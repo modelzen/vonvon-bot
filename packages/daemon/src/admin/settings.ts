@@ -4,7 +4,7 @@ import { adminCandidates } from './admin-candidates';
 import { ToolRefusal } from '../agent/entry/tools';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { DEFAULT_DM_SMART_RULES, FULL_ACCESS_WARNING, JUDGE_SELECTION_KINDS, decisionEndpointProblem } from '@vonvon/protocol';
+import { DEFAULT_DM_SMART_RULES, FULL_ACCESS_WARNING, JUDGE_PROVIDER_IDS, JUDGE_SELECTION_KINDS, backendLabel, decisionEndpointProblem } from '@vonvon/protocol';
 import type { AgentBackend, ModelInfo, ReasoningEffort } from '../agent/types';
 import { backendIds } from '../agent';
 import { parseModelId } from '../agent/model-id';
@@ -129,9 +129,14 @@ const agentEffects: {
 };
 /** What else each backend's judge model sees (`smartPrompt.backendNote`). */
 const JUDGE_NOTES: Record<string, string> = { 'codex-appserver': JUDGE_CODEX_NOTE, 'claude-agent': JUDGE_CLAUDE_NOTE };
+/** Native execution backends that currently support smart-mode judgement. */
+function judgeBackendIds(): string[] {
+  const allowed = new Set<string>(JUDGE_PROVIDER_IDS);
+  return backendIds().filter(id => allowed.has(id));
+}
 /** A stored judge setting, or nothing when unset or unusable (the judge ignores those too). */
 function storedJudge(value: unknown): JudgeSelectionStored | undefined {
-  return parseStoredJudge(value, backendIds()).value;
+  return parseStoredJudge(value, judgeBackendIds()).value;
 }
 function isDecisionSelection(value: T.JudgeSelectionView | undefined): boolean {
   if (!value || (value.kind !== 'decision' && value.kind !== 'provider')) return false;
@@ -509,6 +514,8 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
     const backend = value.backend ?? layerBackend;
     if (!backendIds().includes(backend))
       throw new SettingsInputError('未知后端');
+    if (!judgeBackendIds().includes(backend))
+      throw new SettingsInputError(`${backendLabel(backend)} 暂不支持作为决策判断模型`);
 
     const stored: JudgeSelectionStored = { kind: 'llm', backend, model: id.id, ...(value.effort ? { effort: value.effort } : {}) };
     if (backend === 'claude-agent' && value.effort && !getSessionTitleEfforts(backend).includes(value.effort))
@@ -681,7 +688,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
       sections.judge.effective = judgeEffective(botJudge?.kind === 'llm' ? botJudge.backend : botBackendId(cfg.preferences), { bot: botJudge });
       const botDecides = isDecisionSelection(sections.judge.effective.selection);
       const judgeByBackend: NonNullable<T.AgentSettingsView['judgeByBackend']> = {};
-      for (const id of backendIds()) {
+      for (const id of judgeBackendIds()) {
         const judgeBackend = judgeBackendId(id, botJudge?.kind === 'llm' ? undefined : botJudge);
         const { model, effort, provider, modelSource } = resolveJudgeModel(judgeBackend, { bot: botJudge }, peekModels(judgeBackend));
         judgeByBackend[id] = { model, ...(effort ? { effort } : {}), ...(provider ? { provider } : {}), source: modelSource === 'bot' ? 'bot' : 'default' };

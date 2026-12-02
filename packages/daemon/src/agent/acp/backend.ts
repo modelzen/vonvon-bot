@@ -219,15 +219,43 @@ export class AcpAgentBackend implements AgentBackend {
     return [...this.spec.acpArgs, ...(this.spec.fullAccessArgs ?? [])];
   }
 
-  private rememberObservedConfigOptions(bin: string, configOptions: AcpConfigOption[]): void {
-    const extracted = extractAcpModels({ configOptions }, this.spec.vendor);
-    if (!extracted.models.length) return;
+  /**
+   * Seed the shared model cache ONLY from a fresh unmodified `session/new` before any
+   * per-session model/effort overrides are applied. Never clobber an already discovered catalog.
+   */
+  private seedCatalogFromFreshSession(bin: string, session: Pick<AcpSessionNewResult, 'configOptions' | 'models'>): void {
     const key = acpCatalogCacheKey(this.spec, bin);
+    const existing = modelCaches.get(this.id);
+    if (existing?.key === key && existing.models?.length) return;
+    const extracted = extractAcpModels(session, this.spec.vendor);
+    if (!extracted.models.length) return;
     modelCaches.set(this.id, {
       key,
       refresh: false,
       models: extracted.models,
       configOptionIds: extracted.configOptionIds,
+    });
+  }
+
+  /**
+   * Observe per-session configOptions updates WITHOUT mutating the shared catalog's `isDefault`
+   * or leaking one model's `supportedEfforts` onto other models. Only updates the verified effort
+   * capability of the specifically active model if that model is already present in the shared cache.
+   */
+  private observeSessionModelEfforts(bin: string, configOptions: AcpConfigOption[]): void {
+    const key = acpCatalogCacheKey(this.spec, bin);
+    const existing = modelCaches.get(this.id);
+    if (!existing || existing.key !== key || !existing.models?.length) return;
+    const extracted = extractAcpModels({ configOptions }, this.spec.vendor);
+    const activeId = extracted.currentModelId;
+    if (!activeId) return;
+    const nextEfforts = extracted.supportedEfforts ?? [];
+    const nextDefault = extracted.currentThoughtLevel
+      ?? (nextEfforts.includes('medium') ? 'medium' : nextEfforts[0] ?? 'medium');
+    existing.models = existing.models.map(model => model.id !== activeId ? model : {
+      ...model,
+      supportedEfforts: [...nextEfforts],
+      defaultEffort: nextDefault,
     });
   }
 
@@ -252,9 +280,7 @@ export class AcpAgentBackend implements AgentBackend {
       }, 25_000);
       if (!session?.sessionId) throw new Error(`${this.displayName} 未返回会话 ID`);
       const extracted = extractAcpModels(session, this.spec.vendor);
-      if (session.configOptions?.length) {
-        this.rememberObservedConfigOptions(bin, session.configOptions);
-      }
+      this.seedCatalogFromFreshSession(bin, session);
 
       const applied = await this.applyInitialConfig(
         client,
@@ -263,7 +289,7 @@ export class AcpAgentBackend implements AgentBackend {
         extracted.supportedEfforts,
         opts.model,
         opts.effort,
-        options => this.rememberObservedConfigOptions(bin, options),
+        options => this.observeSessionModelEfforts(bin, options),
       );
       return new AcpThread({
         spec: this.spec,
@@ -274,7 +300,7 @@ export class AcpAgentBackend implements AgentBackend {
         currentModel: applied.model,
         currentEffort: applied.effort,
         pendingInstructions: opts.profile?.instructions,
-        onConfigOptionsObserved: options => this.rememberObservedConfigOptions(bin, options),
+        onConfigOptionsObserved: options => this.observeSessionModelEfforts(bin, options),
       });
     } catch (error) {
       await client.close(2_000).catch(() => undefined);
@@ -316,7 +342,7 @@ export class AcpAgentBackend implements AgentBackend {
       }
       const extracted = extractAcpModels(session, this.spec.vendor);
       if (session.configOptions?.length) {
-        this.rememberObservedConfigOptions(bin, session.configOptions);
+        this.observeSessionModelEfforts(bin, session.configOptions);
       }
       const cachedConfigIds = modelCaches.get(this.id)?.configOptionIds ?? {};
       const initialConfigIds = session.configOptions?.length
@@ -330,7 +356,7 @@ export class AcpAgentBackend implements AgentBackend {
         initialSupportedEfforts,
         opts.model,
         opts.effort,
-        options => this.rememberObservedConfigOptions(bin, options),
+        options => this.observeSessionModelEfforts(bin, options),
       );
       return new AcpThread({
         spec: this.spec,
@@ -340,7 +366,7 @@ export class AcpAgentBackend implements AgentBackend {
         supportedEfforts: applied.supportedEfforts,
         currentModel: applied.model,
         currentEffort: applied.effort,
-        onConfigOptionsObserved: options => this.rememberObservedConfigOptions(bin, options),
+        onConfigOptionsObserved: options => this.observeSessionModelEfforts(bin, options),
       });
     } catch (error) {
       await client.close(2_000).catch(() => undefined);
