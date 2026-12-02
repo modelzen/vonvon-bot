@@ -287,7 +287,11 @@ export function MagpieModelPicker({
       const items = filteredOptions.filter(opt => opt.provider === provider.id);
       if (!items.length && normalizedQuery) continue;
       const distinctVendors = [...new Set(items.map(item => item.vendor).filter((vendor): vendor is string => Boolean(vendor)))];
-      const splitByVendor = Boolean(provider.groupByVendor && activeFilter === provider.id && distinctVendors.length > 1);
+      const splitByVendor = Boolean(
+        provider.groupByVendor &&
+        (activeFilter === provider.id || visibleProviders.length === 1) &&
+        distinctVendors.length > 1,
+      );
       if (splitByVendor) {
         const vendorGroups: Array<{vendor?: string; items: MagpiePickerOption[]}> = distinctVendors.map(vendor => ({
           vendor,

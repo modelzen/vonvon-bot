@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -6,7 +6,7 @@ import { discoverProviderModels } from '../src/admin/model-catalog';
 import { AcpAgentBackend, clearAcpBackendCaches } from '../src/agent/acp/backend';
 import { allowOncePermissionOutcome } from '../src/agent/acp/client';
 import { parseAcpVersion } from '../src/agent/acp/locate';
-import { extractAcpModels } from '../src/agent/acp/models';
+import { acpCatalogCacheKey, extractAcpModels, inferModelVendor } from '../src/agent/acp/models';
 import { ANTIGRAVITY_ACP_SPEC, DSH_ACP_SPEC, OPENCODE_ACP_SPEC } from '../src/agent/acp/presets';
 import { readProviderBin, readServiceCodexBin, saveProviderBins, saveServiceCodexBin } from '../src/service/codex-bin';
 import { writeNodeExecutable } from './helpers/node-executable';
@@ -88,21 +88,22 @@ rl.on('line', (line) => {
             {
               id: 'model',
               category: 'model',
-              currentValue: 'deepseek/deepseek-reasoner',
+              currentValue: '["deepseek","deepseek-reasoner"]',
               options: [
                 {
                   group: 'deepseek',
                   name: 'DeepSeek',
                   options: [
-                    { value: 'deepseek/deepseek-reasoner', name: 'DeepSeek Reasoner' },
-                    { value: 'deepseek/deepseek-chat', name: 'DeepSeek Chat' },
+                    { value: '["deepseek","deepseek-reasoner"]', name: 'DeepSeek Reasoner' },
+                    { value: '["deepseek","deepseek-chat"]', name: 'DeepSeek Chat' },
                   ],
                 },
                 {
-                  group: 'openai',
-                  name: 'OpenAI',
+                  group: 'openrouter',
+                  name: 'OpenRouter',
                   options: [
-                    { value: 'openai/gpt-5', name: 'GPT-5' },
+                    { value: '["openrouter","openai/gpt-5"]', name: 'GPT-5' },
+                    { value: '["openrouter","anthropic/claude-sonnet-4"]', name: 'Claude Sonnet 4' },
                   ],
                 },
               ],
@@ -695,7 +696,7 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     expect(readLog().some(e => e.closedAfterDelay === true)).toBe(true);
   });
 
-  it('supports DeepSeek Harness (dsh-acp): --profile acp, grouped models, empty reasoning_effort filtering, and DSH_PERMISSION_MODE only on chat sessions', async () => {
+  it('supports DeepSeek Harness (dsh-acp): --profile acp, opaque JSON tuple model grouping, DSH_HOME, empty reasoning_effort filtering, and DSH_PERMISSION_MODE only on chat sessions', async () => {
     const savedDshMode = process.env.DSH_PERMISSION_MODE;
     delete process.env.DSH_PERMISSION_MODE;
     process.env.MOCK_ACP_DSH_MODE = '1';
@@ -709,17 +710,57 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
         '/fake-home/.dsh/.credentials.yaml',
       ]);
 
+      // Respect DSH_HOME for config discovery, search dirs, and catalog cache invalidation.
+      const customDshHome = join(dir, 'custom-dsh-home');
+      mkdirSync(customDshHome, { recursive: true });
+      expect(DSH_ACP_SPEC.configFiles?.('/fake-home', { DSH_HOME: customDshHome })).toEqual([
+        join(customDshHome, 'settings.yaml'),
+        join(customDshHome, '.credentials.yaml'),
+      ]);
+      expect(DSH_ACP_SPEC.extraSearchDirs('/fake-home', { DSH_HOME: customDshHome })[0]).toBe(join(customDshHome, 'bin'));
+      const keyBefore = acpCatalogCacheKey(DSH_ACP_SPEC, mockBin, { DSH_HOME: customDshHome });
+      writeFileSync(join(customDshHome, 'settings.yaml'), 'providers:\n  openrouter: {}\n');
+      const keyAfter = acpCatalogCacheKey(DSH_ACP_SPEC, mockBin, { DSH_HOME: customDshHome });
+      expect(keyAfter).not.toBe(keyBefore);
+
       // Discovery runs `--profile acp` WITHOUT DSH_PERMISSION_MODE=danger-full-access.
       const models = await backend.listModels({ refresh: true });
       expect(models.map(m => m.id)).toEqual([
-        'deepseek/deepseek-reasoner',
-        'deepseek/deepseek-chat',
-        'openai/gpt-5',
+        '["deepseek","deepseek-reasoner"]',
+        '["deepseek","deepseek-chat"]',
+        '["openrouter","openai/gpt-5"]',
+        '["openrouter","anthropic/claude-sonnet-4"]',
       ]);
-      expect(models.map(m => m.vendor)).toEqual(['DeepSeek', 'DeepSeek', 'OpenAI']);
+      expect(models.map(m => m.vendor)).toEqual(['DeepSeek', 'DeepSeek', 'OpenRouter', 'OpenRouter']);
+      expect(models.some(m => m.vendor?.includes('['))).toBe(false);
       // Empty "" option in reasoning_effort is filtered out; concrete levels are retained for active model.
       expect(models[0]?.supportedEfforts).toEqual(['low', 'medium', 'high']);
       expect(models[0]?.defaultEffort).toBe('medium');
+
+      // Explicit ACP group metadata takes priority over ID inference, and opaque JSON/bracketed IDs never split at '/'.
+      const explicitGrouped = extractAcpModels({
+        configOptions: [{
+          id: 'model',
+          category: 'model',
+          currentValue: '["my-gateway","openai/gpt-5"]',
+          options: [{
+            group: 'my-gateway',
+            name: 'My Gateway',
+            options: [
+              { value: '["my-gateway","openai/gpt-5"]', name: 'Gateway GPT-5' },
+              { value: '["my-gateway","anthropic/claude-sonnet-4"]', name: 'Gateway Claude' },
+            ],
+          }],
+        }],
+      }, 'DeepSeek');
+      expect(explicitGrouped.models.map(m => ({ id: m.id, vendor: m.vendor }))).toEqual([
+        { id: '["my-gateway","openai/gpt-5"]', vendor: 'My Gateway' },
+        { id: '["my-gateway","anthropic/claude-sonnet-4"]', vendor: 'My Gateway' },
+      ]);
+      expect(inferModelVendor('["openrouter","openai/gpt-5"]', 'DeepSeek')).toBe('OpenRouter');
+      expect(inferModelVendor('["openrouter","anthropic/claude-sonnet-4"]', 'DeepSeek')).toBe('OpenRouter');
+      expect(inferModelVendor('["openrouter","openai/gpt-5"', 'DeepSeek')).toBe('DeepSeek');
+      expect(inferModelVendor('{"route":"openai/gpt-5"}', 'DeepSeek')).toBe('DeepSeek');
 
       const discoveryLogs = readLog();
       expect(discoveryLogs.length).toBeGreaterThan(0);
@@ -736,12 +777,13 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
       // Restricted mode fails closed before spawning.
       await expect(backend.startThread({ cwd: dir, mode: 'qa' })).rejects.toThrow(/完全访问/);
 
-      // Interactive chat sessions (startThread & resumeThread) pass DSH_PERMISSION_MODE=danger-full-access.
+      // Interactive chat sessions (startThread & resumeThread) pass DSH_PERMISSION_MODE=danger-full-access
+      // and round-trip opaque JSON tuple model IDs verbatim.
       writeFileSync(logFile, '');
       const started = await backend.startThread({
         cwd: dir,
         mode: 'full',
-        model: 'deepseek/deepseek-reasoner',
+        model: '["openrouter","openai/gpt-5"]',
         effort: 'high',
       });
       await started.close();
@@ -753,7 +795,7 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
         .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
         .filter(m => m?.method === 'session/set_config_option')
         .map(m => `${m!.params?.configId}=${m!.params?.value}`);
-      expect(setCalls).toEqual(['model=deepseek/deepseek-reasoner', 'reasoning_effort=high']);
+      expect(setCalls).toEqual(['model=["openrouter","openai/gpt-5"]', 'reasoning_effort=high']);
 
       writeFileSync(logFile, '');
       const resumed = await backend.resumeThread({

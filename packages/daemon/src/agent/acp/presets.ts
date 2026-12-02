@@ -115,6 +115,10 @@ export const OPENCODE_ACP_SPEC: AcpProviderSpec = {
   },
 };
 
+function dshHomeDir(home: string, env: NodeJS.ProcessEnv): string {
+  return env.DSH_HOME?.trim() || join(home, '.dsh');
+}
+
 export const DSH_ACP_SPEC: AcpProviderSpec = {
   id: 'dsh-acp',
   tool: 'dsh',
@@ -139,8 +143,11 @@ export const DSH_ACP_SPEC: AcpProviderSpec = {
   blurb: '通过 ACP 接入 DeepSeek Harness（复用 ~/.dsh/settings.yaml 全部模型；仅开放完全访问权限）',
   judgeNote: 'DeepSeek Harness 暂不支持可验证的无工具隔离模式，智能群决策与会话标题请选用其他支持的 Provider。',
   extraSearchDirs(home, env) {
+    const dshHome = dshHomeDir(home, env);
+    const defaultDshHome = join(home, '.dsh');
     const dirs = [
-      join(home, '.dsh', 'bin'),
+      join(dshHome, 'bin'),
+      ...(dshHome !== defaultDshHome ? [join(defaultDshHome, 'bin')] : []),
       join(home, '.local', 'bin'),
       '/opt/homebrew/bin',
       '/usr/local/bin',
@@ -152,10 +159,11 @@ export const DSH_ACP_SPEC: AcpProviderSpec = {
     }
     return dirs;
   },
-  configFiles(home) {
+  configFiles(home, env) {
+    const dshHome = dshHomeDir(home, env);
     return [
-      join(home, '.dsh', 'settings.yaml'),
-      join(home, '.dsh', '.credentials.yaml'),
+      join(dshHome, 'settings.yaml'),
+      join(dshHome, '.credentials.yaml'),
     ];
   },
 };

@@ -38,13 +38,66 @@ const KNOWN_VENDORS: readonly [RegExp, string][] = [
   [/^(?:openrouter)/i, 'OpenRouter'],
 ];
 
-export function inferModelVendor(id: string, fallbackVendor?: string): string | undefined {
-  const slash = id.indexOf('/');
-  const prefix = slash > 0 ? id.slice(0, slash) : id;
-  for (const [pattern, label] of KNOWN_VENDORS) {
-    if (pattern.test(prefix) || pattern.test(id)) return label;
+const EXACT_VENDOR_LABELS: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  deepseek: 'DeepSeek',
+  zhipu: 'Zhipu GLM',
+  glm: 'Zhipu GLM',
+  zai: 'Zhipu GLM',
+  moonshot: 'Kimi',
+  kimi: 'Kimi',
+  qwen: 'Qwen',
+  alibaba: 'Qwen',
+  dashscope: 'Qwen',
+  minimax: 'MiniMax',
+  xai: 'xAI',
+  meta: 'Meta',
+  mistral: 'Mistral',
+  openrouter: 'OpenRouter',
+};
+
+const OPAQUE_PREFIX_RE = /[[\]{}"'\s]/;
+
+function normalizeVendorLabel(raw?: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  return EXACT_VENDOR_LABELS[trimmed.toLowerCase()] ?? trimmed;
+}
+
+/** Extract provider label from opaque JSON tuple IDs (e.g. DSH `["openrouter","openai/gpt-5"]`). */
+function parseOpaqueTupleProvider(id: string): string | undefined {
+  if (!id.startsWith('[')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(id);
+    if (Array.isArray(parsed) && typeof parsed[0] === 'string' && parsed[0].trim()) {
+      return normalizeVendorLabel(parsed[0]);
+    }
+  } catch {
+    // Malformed bracketed string: fall back safely without slicing at '/'.
   }
-  if (slash > 0 && prefix.trim()) return prefix.trim();
+  return undefined;
+}
+
+export function inferModelVendor(id: string, fallbackVendor?: string): string | undefined {
+  const trimmed = id.trim();
+  if (!trimmed) return fallbackVendor;
+  if (trimmed.startsWith('[')) {
+    return parseOpaqueTupleProvider(trimmed) ?? fallbackVendor;
+  }
+  if (trimmed.startsWith('{')) {
+    return fallbackVendor;
+  }
+  const slash = trimmed.indexOf('/');
+  const prefix = slash > 0 ? trimmed.slice(0, slash) : trimmed;
+  if (slash > 0 && OPAQUE_PREFIX_RE.test(prefix)) {
+    return fallbackVendor;
+  }
+  for (const [pattern, label] of KNOWN_VENDORS) {
+    if (pattern.test(prefix) || (slash <= 0 && pattern.test(trimmed))) return label;
+  }
+  if (slash > 0 && prefix.trim()) return normalizeVendorLabel(prefix);
   return fallbackVendor;
 }
 
@@ -152,6 +205,7 @@ export function extractAcpModels(
       const modelDefaultEffort: ReasoningEffort = isCurrent
         ? activeDefaultEffort
         : (modelEfforts.includes('medium') ? 'medium' : modelEfforts[0] ?? 'medium');
+      const explicitGroupVendor = normalizeVendorLabel(opt.groupName) ?? normalizeVendorLabel(opt.groupId);
       models.push({
         id,
         displayName: opt.name?.trim() || id,
@@ -160,7 +214,7 @@ export function extractAcpModels(
         defaultEffort: modelDefaultEffort,
         isDefault: isCurrent,
         hidden: false,
-        vendor: inferModelVendor(id, opt.groupName || opt.groupId || fallbackVendor),
+        vendor: explicitGroupVendor ?? inferModelVendor(id, fallbackVendor),
       });
     }
   } else if (session.models?.availableModels?.length) {
