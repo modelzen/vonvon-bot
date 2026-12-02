@@ -141,6 +141,15 @@ export interface AcpSessionUpdateParams {
   update?: Record<string, unknown>;
 }
 
+/**
+ * Provider-side tool-less enforcement strategy used by isolated Judge & Session Title processes.
+ * Only providers with an explicitly verified mechanism may run Judge / Title turns;
+ * any ACP spec without `toollessPolicy` MUST fail closed.
+ */
+export type AcpToollessPolicy =
+  | 'antigravity-pre-tool-deny-hook'
+  | 'opencode-deny-all-env';
+
 export interface AcpProviderSpec {
   /** Backend id registered in BACKEND_CATALOG & REGISTRY (e.g. `antigravity-acp`). */
   readonly id: string;
@@ -153,6 +162,8 @@ export interface AcpProviderSpec {
   readonly acpArgs: readonly string[];
   /** Extra args used for full-access interactive sessions (NEVER passed to judge/title helper processes). */
   readonly fullAccessArgs?: readonly string[];
+  /** Verified provider-side mechanism that prevents tool execution during Judge & Title turns. */
+  readonly toollessPolicy?: AcpToollessPolicy;
   readonly versionArgs: readonly string[];
   readonly extraEnv?: Readonly<Record<string, string>>;
   readonly supportedModes: readonly PermissionMode[];

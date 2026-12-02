@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { defaultCodexDecisionEffort, defaultCodexDecisionModel } from '@vonvon/protocol';
+import { defaultCodexDecisionEffort, defaultCodexDecisionModel, isAcpBackendId } from '@vonvon/protocol';
 import { claudeConfigDir, readClaudeUserSettings } from '../agent/claude-agent/configured-model';
 import { parseModelId } from '../agent/model-id';
 import { acceptsBackendEffort } from '../config/schema';
@@ -95,6 +95,16 @@ export function defaultJudgeModel(
     const settings = readClaude();
     return { model: claudeJudgeDefault(settings.env, process.env, settings.configuredModel) };
   }
+  if (isAcpBackendId(backendId)) {
+    const visible = (models ?? []).filter(m => !m.hidden);
+    const chosen = visible.find(m => m.isDefault) ?? visible[0];
+    if (!chosen) return { model: '' };
+    const preferredOrder: ReasoningEffort[] = ['none', 'minimal', 'low'];
+    const effort = chosen.supportedEfforts.length
+      ? (preferredOrder.find(level => chosen.supportedEfforts.includes(level)) ?? chosen.supportedEfforts[0])
+      : undefined;
+    return effort ? { model: chosen.id, effort } : { model: chosen.id };
+  }
   return codexJudgeDefault(models);
 }
 
@@ -177,13 +187,13 @@ export function resolveJudgeModel(
       if (decision) return { model: selected?.model ?? decision.models[0]!.id, provider, modelSource };
       if (!selected) return { ...defaultJudgeModel(provider, models, readClaude), modelSource };
       const effort = selected.effort ? fitJudgeEffort(selected.model, selected.effort, models, selected.custom)
-        : provider === CLAUDE_BACKEND_ID ? undefined : judgeEffort(selected.model, models, selected.custom);
+        : provider === 'codex-appserver' ? judgeEffort(selected.model, models, selected.custom) : undefined;
       return { model: selected.model, ...(effort ? { effort } : {}), modelSource };
     }
     if (chosen?.kind === 'decision') return { model: chosen.model, provider: chosen.provider, modelSource: source };
     if (!chosen || (source === 'bot' && chosen.backend !== backendId)) continue;
     const effort = chosen.effort ? fitJudgeEffort(chosen.model, chosen.effort, models, chosen.custom)
-      : chosen.backend === CLAUDE_BACKEND_ID ? undefined : judgeEffort(chosen.model, models, chosen.custom);
+      : chosen.backend === 'codex-appserver' ? judgeEffort(chosen.model, models, chosen.custom) : undefined;
     return { model: chosen.model, ...(effort ? { effort } : {}), modelSource: source };
   }
   return { ...defaultJudgeModel(backendId, models, readClaude), modelSource: 'default' };
@@ -196,14 +206,15 @@ export function isJudgeCapableBackend(backendId: string): boolean {
 
 /**
  * Normalize implicit judge fallback layers so settings views and runtime `judge()` resolve
- * the exact same provider, model, and effort when a task backend does not support judging.
+ * the exact same provider, model, and effort when a task backend does not have a hardcoded
+ * legacy default judge model (non-judge backends and dynamic-catalog ACP backends).
  */
 export function effectiveJudgeLayers(
   taskBackend: string,
   layers: { group?: JudgeSelectionStored; bot?: JudgeSelectionStored },
 ): { group?: JudgeSelectionStored; bot?: JudgeSelectionStored } {
   const botApplies = layers.bot !== undefined && (layers.bot.kind !== 'llm' || layers.bot.backend === taskBackend);
-  if (!layers.group && !botApplies && !isJudgeCapableBackend(taskBackend)) {
+  if (!layers.group && !botApplies && (!isJudgeCapableBackend(taskBackend) || isAcpBackendId(taskBackend))) {
     return { ...layers, group: { kind: 'default' } };
   }
   return layers;

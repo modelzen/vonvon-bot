@@ -208,7 +208,7 @@ function jsonRpcErrorCode(error: unknown): number | undefined {
   return undefined;
 }
 
-function isAuthError(error: unknown, message: string): boolean {
+export function isAcpAuthError(error: unknown, message: string): boolean {
   const code = jsonRpcErrorCode(error);
   if (code === -32000 || code === 401) return true;
   return /401|unauthor|not.?logged.?in|login|sign.?in|authenticat|auth.?required|credential|api.?key|token.*(expired|invalid|missing)/i.test(message);
@@ -246,7 +246,7 @@ export function publicAcpError(
 ): string {
   if (error instanceof AcpPublicError) return error.message;
   const diag = sanitizeAcpError(error, stderr);
-  if (isAuthError(error, diag)) return spec.authHint;
+  if (isAcpAuthError(error, diag)) return spec.authHint;
   if (/timed?\s*out/i.test(diag)) return `连接 ${spec.displayName} 超时，请稍后重试。`;
   if (/ENOENT|EACCES|EPERM|\bspawn\b/i.test(diag)) {
     return `无法启动 ${spec.displayName} 可执行文件，请检查 Provider 路径设置。`;
@@ -317,7 +317,7 @@ export async function discoverAcpModels(
       lastError = error;
       lastStderr = client.recentStderr();
       const diag = sanitizeAcpError(error, lastStderr);
-      if (isAuthError(error, diag)) {
+      if (isAcpAuthError(error, diag)) {
         log.warn('agent', 'acp-discovery-auth-error', { backend: spec.id, error: diag, code: jsonRpcErrorCode(error) });
         return { models: [], configOptionIds: {}, authError: spec.authHint };
       }

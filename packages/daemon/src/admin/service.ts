@@ -13,6 +13,7 @@ import type { HostSettings } from './settings-types';
 import type { AdminSettingsReadOp } from './ipc';
 import { CodexSetupService, type CodexSetup } from '../agent/codex-appserver/setup';
 import { shutdownResidentClients } from '../agent/codex-appserver/client-pool';
+import { closeAllAcpJudgeProcesses } from '../agent/acp/judge-process';
 import { compareCodexVersions, parseCodexVersion } from '../agent/codex-appserver/version';
 import { fetchUsageBundle } from '../agent/usage';
 import { stopClaudeLocalStats } from '../agent/claude-agent/local-stats';
@@ -698,7 +699,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       closing ??= (async () => {
         owners.retain(new Set());
         await Promise.allSettled([...inFlightUsage]);
-        const results = await Promise.allSettled([codexTools.close(), shutdownResidentClients(), stopClaudeLocalStats()]);
+        const results = await Promise.allSettled([codexTools.close(), shutdownResidentClients(), closeAllAcpJudgeProcesses(), stopClaudeLocalStats()]);
         for (const result of results) if (result.status === 'rejected') throw result.reason;
       })();
       return closing;

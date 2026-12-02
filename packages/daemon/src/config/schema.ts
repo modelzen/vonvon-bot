@@ -2,7 +2,7 @@ import type { BotDefaults } from './defaults';
 import type { DirectorySettings } from './directories';
 import { REASONING_EFFORTS, type ReasoningEffort } from '../agent/types';
 import type { JudgeSelectionStored } from '../judge/types';
-import {completionTemplateSchema, type CardDisplayConfig} from '@vonvon/protocol';
+import { NATIVE_JUDGE_BACKEND_IDS, backendLabel, completionTemplateSchema, type CardDisplayConfig } from '@vonvon/protocol';
 
 export type TenantBrand = 'feishu' | 'lark';
 
@@ -410,7 +410,7 @@ export function getSessionTitleConfig(cfg: AppConfig, _sessionBackend?: string):
       !acceptsBackendEffort(backend, raw.effort)) return { enabled: false };
     return { enabled: true, backend, model: raw.model.trim(), effort: raw.effort };
   };
-  const known = ['codex-appserver', 'claude-agent'];
+  const known: readonly string[] = NATIVE_JUDGE_BACKEND_IDS;
   if (titles && Object.hasOwn(titles, 'policy')) {
     const policy = titles.policy;
     return policy?.enabled && known.includes(policy.backend) ? resolve(policy, policy.backend) : { enabled: false };
@@ -434,6 +434,6 @@ export function summarizeSessionTitles(
 ): string {
   const policy = getSessionTitleConfig(cfg);
   if (!policy.enabled) return '截断首句';
-  const backend = policy.backend === 'claude-agent' ? 'Claude Code' : 'Codex';
+  const backend = backendLabel(policy.backend);
   return `${backend}：AI 精炼 · ${policy.model} · ${effortLabel(policy.effort)}`;
 }

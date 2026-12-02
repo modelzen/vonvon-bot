@@ -1,6 +1,8 @@
 /** Hosted decisions use the Jev/System One wire format; native language-model providers are unchanged. */
 export const DECISION_API_PROVIDERS = ['typesafe', 'openrouter', 'vercel', 'custom'] as const;
-export const JUDGE_PROVIDER_IDS = ['codex-appserver', 'claude-agent', ...DECISION_API_PROVIDERS] as const;
+/** Native backends with verifiable provider-side tool-less isolation for smart-mode judging and title generation. */
+export const NATIVE_JUDGE_BACKEND_IDS = ['codex-appserver', 'claude-agent', 'antigravity-acp', 'opencode-acp'] as const;
+export const JUDGE_PROVIDER_IDS = [...NATIVE_JUDGE_BACKEND_IDS, ...DECISION_API_PROVIDERS] as const;
 export const decisionApiProviderLabel = (id: string): string =>
   ({typesafe: 'TypeSafe', openrouter: 'OpenRouter', vercel: 'Vercel', custom: '自定义 Jev'} as Record<string, string>)[id] ?? id;
 

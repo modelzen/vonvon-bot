@@ -5,6 +5,9 @@ import type {
   AgentThread,
   BackendLogin,
   BackendProbe,
+  GenerateSessionTitleOptions,
+  JudgeCall,
+  JudgeCallOutput,
   ModelInfo,
   PermissionMode,
   ResumeThreadOptions,
@@ -13,6 +16,7 @@ import type {
   ThreadSummary,
 } from '../types';
 import { AcpClient, allowOncePermissionOutcome, denyAllPermissionOutcome } from './client';
+import { runAcpJudge } from './judge-process';
 import { acpVersionAsync, resolveAcpBinary, type AcpBinaryResolution } from './locate';
 import { acpCatalogCacheKey, discoverAcpModels, extractAcpModels, publicAcpError, sanitizeAcpError } from './models';
 import { AcpThread } from './thread';
@@ -58,6 +62,8 @@ export class AcpAgentBackend implements AgentBackend {
 
   private readonly resolveBinary: () => AcpBinaryResolution;
   private readonly probeVersion: (bin: string, opts?: { force?: boolean }) => Promise<string | null>;
+  readonly judge?: (call: JudgeCall) => Promise<JudgeCallOutput>;
+  readonly generateSessionTitle?: (opts: GenerateSessionTitleOptions) => Promise<string | undefined>;
 
   constructor(readonly spec: AcpProviderSpec, deps: AcpBackendDeps = {}) {
     this.id = spec.id;
@@ -65,6 +71,31 @@ export class AcpAgentBackend implements AgentBackend {
     this.supportedModes = spec.supportedModes;
     this.resolveBinary = deps.resolveBinary ?? (() => resolveAcpBinary(spec));
     this.probeVersion = deps.probeVersion ?? ((bin, opts) => acpVersionAsync(bin, spec.versionArgs, opts));
+    if (spec.toollessPolicy) {
+      this.judge = (call: JudgeCall) => runAcpJudge(this.spec, call, () => this.resolveBinary().executable);
+      this.generateSessionTitle = async (opts: GenerateSessionTitleOptions): Promise<string | undefined> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 30_000);
+        timer.unref?.();
+        try {
+          const res = await runAcpJudge(
+            this.spec,
+            {
+              cwd: opts.cwd,
+              model: opts.model,
+              effort: opts.effort,
+              system: '根据下面的对话首句生成一个简短的会话标题。只输出纯文本标题本身，不要调用任何工具，不要加引号、前缀或解释。',
+              input: opts.prompt,
+              signal: controller.signal,
+            },
+            () => this.resolveBinary().executable,
+          );
+          return res.text.trim() || undefined;
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+    }
   }
 
   fullAccessOnly(): string | undefined {

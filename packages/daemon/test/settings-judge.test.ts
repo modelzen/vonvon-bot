@@ -157,8 +157,6 @@ describe('judge settings: checks (design 2.4)', () => {
     [{ kind: 'llm', model: 'two words', custom: true }, '模型 ID 不能包含空格、换行、反引号或尖括号。'],
     [{ kind: 'llm', backend: 'claude-agent', model: 'haiku', effort: 'ultra', custom: true }, '当前后端不支持这个推理强度'],
     [{ kind: 'llm', backend: 'gemini', model: 'x', custom: true }, '未知后端'],
-    [{ kind: 'llm', backend: 'antigravity-acp', model: 'gemini-4-neon', custom: true }, 'Antigravity 暂不支持作为决策判断模型'],
-    [{ kind: 'llm', backend: 'opencode-acp', model: 'openai/gpt-5', custom: true }, 'OpenCode 暂不支持作为决策判断模型'],
     [{ kind: 'decision', provider: 'Type Safe', model: 'jev-latest' }, '决策模型的 provider 只能是小写字母、数字和 -，40 个字以内'],
     [{ kind: 'decision', provider: 'typesafe', model: 'jev <latest>' }, '模型 ID 不能包含空格、换行、反引号或尖括号。'],
     [{ kind: 'decision', provider: 'openai', model: 'x' }, `没有 openai 这家决策模型，现在有：${decisionProviders().map(p=>`${p.displayName}（${p.id}）`).join('、')}`],
@@ -275,13 +273,23 @@ describe('judge settings: the view', () => {
     let a = await o.read(agent) as AgentSettingsView;
     expect(a.sections.judge.stored).toEqual({ selection: { kind: 'default' } });
     expect(a.sections.judge.effective).toEqual({ selection: { kind: 'llm', backend: 'codex-appserver', model: 'gpt-6-luna', effort: 'low' } });
-    expect(a.judgeByBackend).toEqual({ 'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' }, 'claude-agent': { model: 'haiku', source: 'default' } });
+    expect(a.judgeByBackend).toEqual({
+      'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
+      'claude-agent': { model: 'haiku', source: 'default' },
+      'antigravity-acp': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
+      'opencode-acp': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
+    });
 
     await save(agent, { kind: 'llm', backend: 'claude-agent', model: 'sonnet' });
     o = owner();
     a = await o.read(agent) as AgentSettingsView;
     expect(a.sections.judge.effective.selection).toEqual({ kind: 'llm', backend: 'claude-agent', model: 'sonnet' });
-    expect(a.judgeByBackend).toEqual({ 'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' }, 'claude-agent': { model: 'sonnet', source: 'bot' } });
+    expect(a.judgeByBackend).toEqual({
+      'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
+      'claude-agent': { model: 'sonnet', source: 'bot' },
+      'antigravity-acp': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
+      'opencode-acp': { model: 'gpt-6-luna', effort: 'low', source: 'default' },
+    });
     // a Codex group: the bot's Claude model does not apply
     let p = await o.read(project) as ProjectSettingsView;
     expect(p.sections.judge.effective.selection).toEqual({ kind: 'llm', backend: 'codex-appserver', model: 'gpt-6-luna', effort: 'low' });
@@ -298,7 +306,12 @@ describe('judge settings: the view', () => {
     const o = owner();
     const a = await o.read(agent) as AgentSettingsView;
     expect(a.sections.judge.effective.selection).toEqual(JEV);
-    expect(a.judgeByBackend).toEqual({ 'codex-appserver': { model: 'jev-latest', provider: 'typesafe', source: 'bot' }, 'claude-agent': { model: 'jev-latest', provider: 'typesafe', source: 'bot' } });
+    expect(a.judgeByBackend).toEqual({
+      'codex-appserver': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
+      'claude-agent': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
+      'antigravity-acp': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
+      'opencode-acp': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
+    });
     expect((await o.read(project) as ProjectSettingsView).sections.judge.effective.selection).toEqual(JEV);
     await save(project, { kind: 'llm', model: 'gpt-6-luna' });
     expect((await o.read(project) as ProjectSettingsView).sections.judge.effective.selection).toEqual({ kind: 'llm', backend: 'codex-appserver', model: 'gpt-6-luna', effort: 'low' });
@@ -410,14 +423,17 @@ describe('provider-only group settings admission', () => {
     const a=await o.read(agent) as AgentSettingsView;
     expect(a.sections.judge.stored.selection).toEqual(choice);
     expect(a.judgeByBackend).toEqual({
-      'codex-appserver':{model,provider,source:'bot'},'claude-agent':{model,provider,source:'bot'},
+      'codex-appserver':{model,provider,source:'bot'},
+      'claude-agent':{model,provider,source:'bot'},
+      'antigravity-acp':{model,provider,source:'bot'},
+      'opencode-acp':{model,provider,source:'bot'},
     });
     expect(a.smartPrompt).toMatchObject({formatLines:{...DECISION_FORMAT_LINES,mentioned:DECISION_FORMAT_LINES.main}});
     expect(a.smartPrompt).not.toHaveProperty('backendNote');
     const p=await o.read(project) as ProjectSettingsView;
     expect(p.identity.backend).toBe('codex-appserver');
     expect(p.smartPrompt).not.toHaveProperty('backendNote');
-    expect(backendFor.mock.calls.every(([id])=>id==='codex-appserver'||id==='claude-agent')).toBe(true);
+    expect(backendFor.mock.calls.every(([id])=>['codex-appserver','claude-agent','antigravity-acp','opencode-acp'].includes(id))).toBe(true);
   });
   it('requires the shared custom endpoint and snapshots only its model and provider',async()=>{
     secrets={'custom-decision-api-key':'fixture-key'};
@@ -474,18 +490,24 @@ describe('s25c: a 智能 group has no 免@ in its settings', () => {
   });
 });
 
-describe('judge capability consistency for non-judge backends', () => {
-  it('rejects non-judge backends in prepareNewGroupSettings and avoids invalid bot effective judge defaults', async () => {
+describe('judge capability consistency for ACP and non-judge backends', () => {
+  it('accepts tool-less ACP backends in prepareNewGroupSettings, rejects non-judge backends, and keeps valid bot effective judge defaults', async () => {
     const agyModels = [model('gemini-4-neon', ['low', 'medium', 'high'])];
     backends['antigravity-acp'] = { ...fake('antigravity-acp', agyModels), displayName: 'Antigravity', supportedModes: ['full'] } as unknown as AgentBackend;
 
-    await expect(prepareNewGroupSettings(
+    const preparedAcp = await prepareNewGroupSettings(
       { backend: 'antigravity-acp', kind: 'smart', judge: { kind: 'llm', backend: 'antigravity-acp', model: 'gemini-4-neon' } },
       { backendFor: id => backends[id] ?? backends['codex-appserver']!, readKey: async id => secrets[id] },
-    )).rejects.toThrow('Antigravity 暂不支持作为决策判断模型');
+    );
+    expect(preparedAcp.judge).toEqual({ kind: 'llm', backend: 'antigravity-acp', model: 'gemini-4-neon' });
 
-    // When a Bot's default execution backend does not support Judge yet, effective judge falls back
-    // to a real judge-capable provider instead of pairing antigravity-acp with Codex's gpt-6-luna.
+    await expect(prepareNewGroupSettings(
+      { backend: 'antigravity-acp', kind: 'smart', judge: { kind: 'llm', backend: 'unverified-acp', model: 'm1' } },
+      { backendFor: id => backends[id] ?? backends['codex-appserver']!, readKey: async id => secrets[id] },
+    )).rejects.toThrow('暂不支持作为决策判断模型');
+
+    // When a Bot's default execution backend is ACP and no bot/group judge override is set,
+    // effective judge follows the host default instead of fabricating Codex's gpt-6-luna on antigravity-acp.
     cfg.preferences = { ...cfg.preferences, defaults: { ...cfg.preferences?.defaults, backend: 'antigravity-acp' } };
     await saveConfig(cfg);
     const botView = await owner().read(agent) as AgentSettingsView;
@@ -495,8 +517,16 @@ describe('judge capability consistency for non-judge backends', () => {
       model: 'gpt-6-luna',
       effort: 'low',
     });
-    expect(botView.judgeByBackend).not.toHaveProperty('antigravity-acp');
-    expect(botView.judgeByBackend).not.toHaveProperty('opencode-acp');
+    expect(botView.judgeByBackend?.['antigravity-acp']).toEqual({
+      model: 'gpt-6-luna',
+      effort: 'low',
+      source: 'default',
+    });
+    expect(botView.judgeByBackend?.['opencode-acp']).toEqual({
+      model: 'gpt-6-luna',
+      effort: 'low',
+      source: 'default',
+    });
   });
 
   it('aligns ACP DM settings view and runtime judge() for both custom native and hosted API host defaults', async () => {
@@ -522,6 +552,7 @@ describe('judge capability consistency for non-judge backends', () => {
 
     const claudeCalls: Array<{ model: string; effort?: string }> = [];
     const codexCalls: Array<{ model: string; effort?: string }> = [];
+    const agyCalls: Array<{ model: string; effort?: string }> = [];
     backends['claude-agent'] = {
       ...fake('claude-agent', LISTS['claude-agent']!),
       judge: async (call: JudgeCall) => {
@@ -540,6 +571,10 @@ describe('judge capability consistency for non-judge backends', () => {
       ...fake('antigravity-acp', [model('gemini-4-neon', ['low', 'medium', 'high'])]),
       displayName: 'Antigravity',
       supportedModes: ['full'],
+      judge: async (call: JudgeCall) => {
+        agyCalls.push({ model: call.model, effort: call.effort });
+        return { text: '{"decision":"main","reason":"ok"}', cold: false };
+      },
     } as unknown as AgentBackend;
 
     // Case 1: Host default is Claude with custom model `fixture-claude`
@@ -625,5 +660,38 @@ describe('judge capability consistency for non-judge backends', () => {
     expect(fetchBodies).toHaveLength(1);
     expect(fetchBodies[0]?.model).toBe('fixture-hosted');
     expect(codexCalls).toEqual([]);
+
+    // Case 3: Host default is Antigravity ACP with `gemini-4-neon` + `low`
+    await writeJudgeModels({
+      defaultProvider: 'antigravity-acp',
+      byProvider: { 'antigravity-acp': { model: 'gemini-4-neon', effort: 'low' } },
+    }, paths.appDir);
+    const view3 = await owner().read(dmScope) as ProjectSettingsView;
+    expect(view3.sections.judge.effective.selection).toEqual({
+      kind: 'llm',
+      backend: 'antigravity-acp',
+      model: 'gemini-4-neon',
+      effort: 'low',
+    });
+    const judge3 = createJudge({
+      backendFor: id => backends[id] ?? backends['codex-appserver']!,
+      judgeModelsRoot: paths.appDir,
+      readPrompt: (appId, chatId) => readSmartPrompt(appId, chatId, botDir()),
+      getSecret: async id => secrets[id],
+    });
+    const res3 = await judge3.judge({
+      appId: botId,
+      botName: 'Vonvon',
+      group: dmGroup,
+      variant: 'dm',
+      message: { id: 'm0', at: Date.now(), from: 'user', name: 'u', text: 'hello' },
+      context: [],
+    });
+    await judge3.shutdown();
+    expect(res3.error).toBeUndefined();
+    expect(res3.backend).toBe('antigravity-acp');
+    expect(res3.model).toBe('gemini-4-neon');
+    expect(res3.effort).toBe('low');
+    expect(agyCalls).toEqual([{ model: 'gemini-4-neon', effort: 'low' }]);
   });
 });

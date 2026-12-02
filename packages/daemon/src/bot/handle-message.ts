@@ -135,6 +135,7 @@ import { CardDispatcher, type CardActionHandler } from '../card/dispatcher';
 import { closeOwnedProviderProcesses, stopAcceptingProviderProcesses } from '../agent/owned-process';
 import type { StopReason } from '../host/lifecycle';
 import { shutdownResidentClients } from '../agent/codex-appserver/client-pool';
+import { closeAllAcpJudgeProcesses } from '../agent/acp/judge-process';
 import { JUDGE_NAMED_TIMEOUT_MS, createJudge } from '../judge/judge';
 import { createJudgeUsage } from '../judge/usage';
 import { installAtGuard } from '../card/at-guard';
@@ -473,6 +474,7 @@ function asEffort(v: string | undefined): ReasoningEffort | undefined {
 export function pickDefault(
   models: ModelInfo[],
   prefer?: { model?: string; effort?: ReasoningEffort; custom?: boolean },
+  backendId?: string,
 ): { model: string; effort: ReasoningEffort } {
   if (prefer?.custom && prefer.model) return { model: prefer.model, effort: prefer.effort ?? 'medium' };
   const preferred = prefer?.model ? models.find((m) => m.id === prefer.model && !m.hidden) : undefined;
@@ -483,7 +485,11 @@ export function pickDefault(
   const supported = def?.supportedEfforts ?? [];
   const effort =
     preferred && prefer?.effort && supported.includes(prefer.effort) ? prefer.effort : (def?.defaultEffort ?? 'medium');
-  return { model: def?.id ?? 'gpt-5.5', effort };
+  if (!def) {
+    if (backendId && backendId !== DEFAULT_BACKEND_ID) return { model: prefer?.model ?? '', effort: prefer?.effort ?? '' };
+    return { model: 'gpt-5.5', effort };
+  }
+  return { model: def.id, effort };
 }
 
 /** A saved explicit acceleration must match the live native Codex catalog. */
@@ -1356,7 +1362,7 @@ export function createOrchestrator(
   async function pickGroupDefault(project: Project | undefined, backend: AgentBackend, prefer?: ModelPreference) {
     const models = projectModelCatalog(project, backend.id, await listModels(backend));
     if (project?.modelAccess && !models.length) throw new Error('本群没有可用的模型与 Effort 组合，请先在群设置中选择');
-    return pickDefault(models, project?.modelAccess ? { ...prefer, custom: false } : prefer);
+    return pickDefault(models, project?.modelAccess ? { ...prefer, custom: false } : prefer, backend.id);
   }
   /**
    * A private chat has one session and no new topic to change in, so its next turn follows the page (dm-agent 4.1): a model
@@ -4794,7 +4800,7 @@ export function createOrchestrator(
         // no session record yet) so a fresh topic shows what it WILL start on;
         // pickDefault validates it against the live list.
         const prefer = modelPrefOf(project, be.id);
-        const def = pickDefault(models, project?.modelAccess ? { ...prefer, custom: false } : prefer);
+        const def = pickDefault(models, project?.modelAccess ? { ...prefer, custom: false } : prefer, be.id);
         // 记录里跨后端污染的 model id（旧版未路由的 /model 卡写入）不在本后端
         // 列表里——回落默认，别把坏值当 select 初值渲染。手填的 id（会话上标了
         // modelCustom）不在列表里也照显示。
@@ -9834,7 +9840,7 @@ export function createOrchestrator(
     // The comment settings, else the bot default, else built in (s36d2); no tier, as before.
     const comments = resolveCommentsExecution(cfg.preferences);
     const be = backendFor(comments.backend);
-    const { model, effort } = pickDefault(await listModels(be), comments.model);
+    const { model, effort } = pickDefault(await listModels(be), comments.model, be.id);
     const modelCustom = isCustomDefault(comments.model, model);
     const rec = await getSession(sessionKey);
     const selectionChanged = rec && (rec.backend !== be.id || rec.model !== model || rec.effort !== effort);
@@ -10355,6 +10361,7 @@ export function createOrchestrator(
     });
     startCleanup(async () => { await graceOver; await closeOwnedProviderProcesses(); });
     startCleanup(async () => { await graceOver; await shutdownResidentClients(); });
+    startCleanup(async () => { await graceOver; await closeAllAcpJudgeProcesses(); });
     for (const thread of live) startCleanup(async () => { await graceOver; await thread.close(); });
     const cleanupResults = Promise.allSettled(cleanup);
     shutdownPromise = (async () => {

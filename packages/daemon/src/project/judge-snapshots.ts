@@ -20,7 +20,7 @@ type ConcreteJudge = Extract<JudgeSelectionStored, {kind:'llm'|'decision'}>;
  * Caller holds judge-models throughout, and writes the host profile only after every file succeeds.
  */
 export async function freezeGroupJudgeReferences(root:string, previous:JudgeModels,
-  readModels:(provider:'codex-appserver'|'claude-agent')=>Promise<ModelInfo[]> = async provider=>{
+  readModels:(provider:string)=>Promise<ModelInfo[]> = async provider=>{
     const catalog=await discoverProviderModels(provider);
     if (!catalog.models.length) throw new Error(`无法确认 ${provider} 的决策模型，暂时不能更新默认值。`);
     return catalog.models;
@@ -50,8 +50,9 @@ export async function freezeGroupJudgeReferences(root:string, previous:JudgeMode
         :{kind:'llm',backend:provider,model:profile.model,...(profile.effort?{effort:profile.effort}:{}),...(profile.custom?{custom:true}:{})});
       continue;
     }
-    const models=provider==='codex-appserver'||provider==='claude-agent'?await readModels(provider):undefined;
+    const models=!decisionProvider(provider)?await readModels(provider):undefined;
     const resolved=resolveJudgeModel(provider,{group:{kind:'provider',provider}},models,undefined,root,previous);
+    if (!resolved.model.trim()) throw new Error(`无法确认 ${provider} 的决策模型，暂时不能更新默认值。`);
     snapshots.set(provider,resolved.provider?{kind:'decision',provider:resolved.provider,model:resolved.model}
       :{kind:'llm',backend:provider,model:resolved.model,...(resolved.effort?{effort:resolved.effort}:{})});
   }

@@ -103,7 +103,7 @@ const schemas: Record<string, Record<string, Rule>> = {
   project: {
     profile: shape({ persona: body, memory: body, inheritPersona: bool, inheritMemory: bool }, true),
     role: shape({ supplement: body }, true),
-    modelAccess: shape({ backend: text, models: value => array(text)(value) && (value as unknown[]).length > 0, efforts: array(text), modelEfforts: stringMap(array(text)), modelServiceTiers: stringMap(array(one('fast', 'ultrafast'))), defaultModel: text, defaultEffort: text }, true),
+    modelAccess: shape({ backend: text, models: value => array(text)(value) && (value as unknown[]).length > 0, efforts: array(text), modelEfforts: stringMap(array(text)), modelServiceTiers: stringMap(array(one('fast', 'ultrafast'))), defaultModel: text, defaultEffort: text, confirmFullAccess: bool }, true),
     workspace: shape({ primary: value => value !== null && path(value), directories: array(value => value !== null && path(value)), repositories: array(value => value !== null && path(value)) }, true),
     smartRules: shape({ respond: body, newTopic: body }, true),
     skills: shape({ disabledPaths: array(selector) }, true),

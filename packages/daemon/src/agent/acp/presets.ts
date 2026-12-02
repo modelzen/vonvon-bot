@@ -28,6 +28,7 @@ export const ANTIGRAVITY_ACP_SPEC: AcpProviderSpec = {
   envBinVar: 'ANTIGRAVITY_BIN',
   acpArgs: ['acp'],
   fullAccessArgs: ['--dangerously-skip-permissions'],
+  toollessPolicy: 'antigravity-pre-tool-deny-hook',
   versionArgs: ['--version'],
   supportedModes: ['full'],
   installHint: '未找到 agy CLI（请先安装 Antigravity 并启用命令行工具，或在 Provider 详情里指定可执行文件路径）',
@@ -71,6 +72,7 @@ export const OPENCODE_ACP_SPEC: AcpProviderSpec = {
   binaryNames: ['opencode'],
   envBinVar: 'OPENCODE_BIN',
   acpArgs: ['acp'],
+  toollessPolicy: 'opencode-deny-all-env',
   versionArgs: ['--version'],
   extraEnv: {
     OPENCODE_CLIENT: 'acp',
