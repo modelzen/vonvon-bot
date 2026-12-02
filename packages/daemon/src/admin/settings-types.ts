@@ -162,6 +162,7 @@ export interface SessionSections {
 export interface HostSections {
   execution: {
     codexBin: string | null;
+    providerBins?: Record<string, string | null>;
   };
   judge: JudgeModels;
 }
@@ -276,6 +277,7 @@ export interface HostSettingsView {
   sections: Sections<HostSections>;
   runtime: {
     codexBin: string | null;
+    providerBins?: Record<string, string | null>;
     fallbackCwd: string;
     platform: string;
   };
@@ -385,6 +387,7 @@ export interface ModelCatalog {
   source: 'backend-provided';
   observedAt: string;
   error?: string;
+  note?: string;
   titleEfforts: ReasoningEffort[];
 }
 export interface SettingsCommitOptions { beforeCommit?: () => void; notAfter?: number }

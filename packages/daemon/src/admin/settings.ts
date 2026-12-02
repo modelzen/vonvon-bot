@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { DEFAULT_DM_SMART_RULES, FULL_ACCESS_WARNING, JUDGE_SELECTION_KINDS, decisionEndpointProblem } from '@vonvon/protocol';
 import type { AgentBackend, ModelInfo, ReasoningEffort } from '../agent/types';
 import { backendIds } from '../agent';
+import { ACP_PROVIDER_SPECS } from '../agent/acp/presets';
 import { parseModelId } from '../agent/model-id';
 import { permissionTable, PermissionInputError, tableEnv, tierInfo, TIER_NETWORK } from '../agent/permission';
 import { getCompletionReminderConfig, getMaxConcurrentRuns, getPendingPolicy, getRunIdleTimeoutMs, getSessionTitleConfig, getSessionTitleEfforts, type AppConfig, type AppPreferences } from '../config/schema';
@@ -128,7 +129,11 @@ const agentEffects: {
   judge: effect(['selection'], 'next-message', '智能模式的下一次判断就用新模型'),
 };
 /** What else each backend's judge model sees (`smartPrompt.backendNote`). */
-const JUDGE_NOTES: Record<string, string> = { 'codex-appserver': JUDGE_CODEX_NOTE, 'claude-agent': JUDGE_CLAUDE_NOTE };
+const JUDGE_NOTES: Record<string, string> = {
+  'codex-appserver': JUDGE_CODEX_NOTE,
+  'claude-agent': JUDGE_CLAUDE_NOTE,
+  ...Object.fromEntries(ACP_PROVIDER_SPECS.map(spec => [spec.id, spec.judgeNote])),
+};
 /** A stored judge setting, or nothing when unset or unusable (the judge ignores those too). */
 function storedJudge(value: unknown): JudgeSelectionStored | undefined {
   return parseStoredJudge(value, backendIds()).value;
@@ -398,27 +403,33 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
           ...base,
           models: [],
           state: 'unavailable',
-          error: '后端现在不可用，请检查安装和配置'
+          error: status?.probe?.hint || '后端现在不可用，请检查安装和配置'
         };
       const listed = target?.cwd && backend.listModelsForCwd
         ? await backend.listModelsForCwd(target.cwd, { refresh: query.refresh })
         : await backend.listModels({ refresh: query.refresh });
+      const note = backend.lastModelNote?.();
       // Native backends also return a static list on discovery failure. Only their
       // successful discovery populates peekModels; fallback must not become a
       // confirmed catalog or overwrite a previously confirmed disk snapshot.
       const native = backend.peekModels?.();
       if (native?.length) {
         await rememberModelCatalog(query.backend, native, base.observedAt).catch(() => undefined);
-        return { ...base, models: target ? listed : native, state: 'ready' };
+        return { ...base, models: target ? listed : native, state: 'ready', ...(note ? { note } : {}) };
       }
-      return { ...base, models: listed, state: 'fallback' };
+      const errDetail = backend.lastModelError?.();
+      if (!listed.length) {
+        return { ...base, models: [], state: 'unavailable', error: errDetail || '暂时无法读取实时模型列表', ...(note ? { note } : {}) };
+      }
+      return { ...base, models: listed, state: 'fallback', ...(errDetail ? { error: errDetail } : {}), ...(note ? { note } : {}) };
     }
-    catch {
+    catch (error) {
+      const detail = error instanceof Error ? error.message.split('\n')[0]?.trim().slice(0, 200) : '';
       return {
         ...base,
         models: [],
         state: 'unavailable',
-        error: '后端模型列表暂时不可用'
+        error: detail || '后端模型列表暂时不可用'
       };
     }
   }
@@ -447,7 +458,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
       purpose: 'project'
     });
     const model = catalog.models.find(item => item.id === value.model);
-    if (!model || model.hidden || !model.supportedEfforts.includes(value.effort))
+    if (!model || model.hidden || (model.supportedEfforts.length > 0 && !model.supportedEfforts.includes(value.effort)))
       throw new SettingsInputError('模型或推理强度不在当前后端支持列表中，请刷新模型列表');
     return value;
   }

@@ -19,7 +19,7 @@ export interface BindGroupInput {
   directory?: string;
   /** Join this library project (its id) instead of making one; with no folder and no project, a group unbound before comes back to its own. */
   project?: string;
-  backend: 'codex-appserver' | 'claude-agent';
+  backend: string;
   kind: SessionMode;
   /** 免@; left out → 3.4's default for `kind`. 智能 has none and refuses it. */
   noMention?: boolean;

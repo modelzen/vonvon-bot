@@ -8,25 +8,52 @@ import { paths } from '../config/paths';
 import type { ModelInfo } from '../agent/types';
 import { OFFLINE_CODEX_MODELS } from '../agent/codex-appserver/backend';
 import { OFFLINE_CLAUDE_MODELS } from '../agent/claude-agent/backend';
-import { createBackend } from '../agent';
+import { backendIds, createBackend } from '../agent';
 import type { AgentBackend } from '../agent/types';
 
 /** Discover native models without a Bot. A backend's listModels may return its static fallback on failure;
- * only peekModels is populated after a successful provider discovery. */
-export async function discoverProviderModels(backendId: 'codex-appserver' | 'claude-agent', backendFor: (id: string) => AgentBackend = createBackend, refresh = false): Promise<{ models: ModelInfo[]; message?: string }> {
+ * only peekModels is populated after a successful provider discovery. Never swallow real probe errors. */
+export async function discoverProviderModels(
+  backendId: string,
+  backendFor: (id: string) => AgentBackend = createBackend,
+  refresh = false,
+): Promise<{ models: ModelInfo[]; message?: string; note?: string }> {
+  if (!backendIds().includes(backendId)) {
+    return { models: [], message: `未知 Provider：${backendId}` };
+  }
   try {
     const backend = backendFor(backendId);
-    if (!(await backend.doctor({ permissions: false })).ok) return { models: [], message: 'Provider 尚未安装或无法运行。' };
+    const probe = await backend.doctor({ permissions: false });
+    if (!probe.ok) return { models: [], message: probe.hint || 'Provider 尚未安装或无法运行。' };
     await backend.listModels({ refresh });
     const models = backend.peekModels?.();
-    if (!models?.length) return { models: [], message: '暂时无法读取 Provider 实时模型列表。' };
-    return { models };
-  } catch {
-    return { models: [], message: '暂时无法读取 Provider 实时模型列表。' };
+    const note = backend.lastModelNote?.();
+    if (!models?.length) {
+      return {
+        models: [],
+        message: backend.lastModelError?.() || probe.hint || '暂时无法读取 Provider 实时模型列表。',
+        ...(note ? { note } : {}),
+      };
+    }
+    return { models, ...(note ? { note } : {}) };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.split('\n')[0]?.trim().slice(0, 200) : '';
+    return { models: [], message: detail || '暂时无法读取 Provider 实时模型列表。' };
   }
 }
 const effort = z.string().trim().min(1).max(1000);
-const model = z.object({ id: z.string().min(1).max(1000), displayName: z.string(), description: z.string(), hidden: z.boolean(), isDefault: z.boolean(), supportedEfforts: z.array(effort).max(1000), defaultEffort: effort, serviceTiers: z.array(z.object({ id: z.string(), name: z.string(), description: z.string() })).optional() });
+const model = z.object({
+  id: z.string().min(1).max(1000),
+  displayName: z.string(),
+  description: z.string(),
+  hidden: z.boolean(),
+  isDefault: z.boolean(),
+  supportedEfforts: z.array(effort).max(1000),
+  defaultEffort: effort,
+  serviceTiers: z.array(z.object({ id: z.string(), name: z.string(), description: z.string() })).optional(),
+  source: z.string().max(160).optional(),
+  vendor: z.string().max(80).optional(),
+});
 const snapshot = z.object({ backend: z.string(), observedAt: z.string(), models: z.array(model).max(1000) });
 const pathFor = (backend: string) => join(paths.appDir, 'model-catalog', `${createHash('sha256').update(backend).digest('hex').slice(0, 24)}.json`);
 async function readJson(file: string): Promise<unknown> {

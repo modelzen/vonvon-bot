@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { defaultCodexDecisionEffort, defaultCodexDecisionModel } from '@vonvon/protocol';
+import { defaultBackendDecisionEffort, defaultBackendDecisionModel, defaultCodexDecisionEffort, defaultCodexDecisionModel } from '@vonvon/protocol';
 import { claudeConfigDir, readClaudeUserSettings } from '../agent/claude-agent/configured-model';
 import { parseModelId } from '../agent/model-id';
 import { acceptsBackendEffort } from '../config/schema';
@@ -95,7 +95,13 @@ export function defaultJudgeModel(
     const settings = readClaude();
     return { model: claudeJudgeDefault(settings.env, process.env, settings.configuredModel) };
   }
-  return codexJudgeDefault(models);
+  if (backendId === 'codex-appserver') {
+    return codexJudgeDefault(models);
+  }
+  const model = defaultBackendDecisionModel(backendId, models);
+  const info = models?.find(m => m.id === model);
+  const effort = defaultBackendDecisionEffort(backendId, model, info?.supportedEfforts);
+  return effort ? { model, effort } : { model };
 }
 
 /** A decision model's provider id; which providers exist is s23f's registry, not checked here. */
@@ -177,13 +183,17 @@ export function resolveJudgeModel(
       if (decision) return { model: selected?.model ?? decision.models[0]!.id, provider, modelSource };
       if (!selected) return { ...defaultJudgeModel(provider, models, readClaude), modelSource };
       const effort = selected.effort ? fitJudgeEffort(selected.model, selected.effort, models, selected.custom)
-        : provider === CLAUDE_BACKEND_ID ? undefined : judgeEffort(selected.model, models, selected.custom);
+        : provider === CLAUDE_BACKEND_ID ? undefined
+          : provider === 'codex-appserver' ? judgeEffort(selected.model, models, selected.custom)
+            : defaultBackendDecisionEffort(provider, selected.model, models?.find(m => m.id === selected.model)?.supportedEfforts, selected.custom);
       return { model: selected.model, ...(effort ? { effort } : {}), modelSource };
     }
     if (chosen?.kind === 'decision') return { model: chosen.model, provider: chosen.provider, modelSource: source };
     if (!chosen || (source === 'bot' && chosen.backend !== backendId)) continue;
     const effort = chosen.effort ? fitJudgeEffort(chosen.model, chosen.effort, models, chosen.custom)
-      : chosen.backend === CLAUDE_BACKEND_ID ? undefined : judgeEffort(chosen.model, models, chosen.custom);
+      : chosen.backend === CLAUDE_BACKEND_ID ? undefined
+        : chosen.backend === 'codex-appserver' ? judgeEffort(chosen.model, models, chosen.custom)
+          : defaultBackendDecisionEffort(chosen.backend, chosen.model, models?.find(m => m.id === chosen.model)?.supportedEfforts, chosen.custom);
     return { model: chosen.model, ...(effort ? { effort } : {}), modelSource: source };
   }
   return { ...defaultJudgeModel(backendId, models, readClaude), modelSource: 'default' };

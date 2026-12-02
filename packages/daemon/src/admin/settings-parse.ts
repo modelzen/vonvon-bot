@@ -135,8 +135,9 @@ const schemas: Record<string, Record<string, Rule>> = {
   },
   host: {
     execution: shape({
-      codexBin: path
-    }),
+      codexBin: path,
+      providerBins: stringMap(path),
+    }, true),
     judge: shape({ defaultProvider: one(...JUDGE_PROVIDER_IDS), byProvider: value => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
       return Object.entries(value).every(([provider, choice]) =>

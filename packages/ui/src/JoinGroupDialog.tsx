@@ -18,7 +18,7 @@ import type {PendingAgentGroups} from './pending-groups';
 import {SettingChoices} from './settings/SettingChoices';
 import {AgentAvatar} from './AgentAvatar';
 import './setup/join-group.css';
-import {providerUsable} from './setup/provider-state';
+import {SETUP_PROVIDERS, isAcpTool, providerInstalled, providerNames, providerUsable, type SetupProvider} from './setup/provider-state';
 
 type Mode = {kind: 'create'} | {kind: 'existing'} | {kind: 'bind'; group: PendingGroup};
 // One vocabulary for the Bot settings and group setup. Do not preselect a communication mode.
@@ -70,12 +70,12 @@ export function CreationLockNotice({failure}: {failure: CreationFailure}) {
     ? <InlineNotice title="群已建好，但没存上" tone="warning">{failure.message}</InlineNotice>
     : <InlineNotice title="不确定建好没有" tone="warning">{CREATION_UNKNOWN}要重试，关掉这个窗口再建。</InlineNotice>;
 }
-type ProviderTool = 'codex' | 'claude';
+type ProviderTool = SetupProvider;
 /** A setup suggestion is accepted only if the current snapshot says it can run. */
 export function initialGroupProvider(initialProvider?: ProviderTool, tools?: ToolState[]): ProviderTool | undefined {
   const ready = (provider: ProviderTool) => providerUsable(tools?.find(item => item.tool === provider));
   if (initialProvider && ready(initialProvider)) return initialProvider;
-  return (['codex', 'claude'] as const).find(ready);
+  return SETUP_PROVIDERS.find(ready);
 }
 type Props = {snapshot?: DesktopSnapshot; open?: boolean; agent: Agent; pending?: PendingAgentGroups; initialGroup?: PendingGroup; initialProvider?: ProviderTool; tools?: ToolState[]; onClose: () => void; onChanged: (target: {agentId: Agent['id']; chatId: string}) => Promise<void>; onOpenProviders?: () => void; onOpenDecisionModel?: (provider?: string) => void};
 export function JoinGroupDialog({open = true, agent, pending, initialGroup, initialProvider, tools, onClose, onChanged, onOpenProviders, onOpenDecisionModel}: Props) {
@@ -212,9 +212,11 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
         <SettingsGroup>
           <SettingsRow className="group-choice-row" title="工作目录" trailing={<SettingChoices label="目录来源" disabled={busy} value={existingDirectory ? 'existing' : 'default'} choices={[{value: 'default', label: '自动创建'}, {value: 'existing', label: '选择目录'}]} onChange={value => {setExistingDirectory(value === 'existing'); if(value === 'existing' && !folder) setChoosingDirectory(true);}}/>} />
           {existingDirectory && <button type="button" className="join-directory-field" ref={directoryTrigger} disabled={busy} onClick={() => setChoosingDirectory(true)} aria-label="选择工作目录"><Folder size={16}/><span title={folder?.displayPath}>{folder?.displayPath ?? '搜索目录或输入路径'}</span><ChevronRight size={15}/></button>}
-          <SettingsRow className="group-choice-row" title="Provider" trailing={<SettingChoices<ProviderTool | ''> label="执行工具" disabled={busy} value={tool ?? ''} choices={[{value: 'codex', label: 'Codex', disabled: !ready('codex')}, {value: 'claude', label: 'Claude', disabled: !ready('claude')}]} onChange={value => {if ((value === 'codex' || value === 'claude') && ready(value)) setPickedTool(toolSchema.parse(value));}}/>} />
-          {(!tool || !ready(tool)) && <SettingsRow title="Provider 尚未就绪" description={tool ? `当前选择不可用：${configureProvider(device, tool)}或选别的 Provider。` : `请先${onDevice(device, '安装 Codex 或 Claude')} 并配置好（账号或自定义 API 都行）。`} trailing={onOpenProviders && <Button disabled={busy} onClick={onOpenProviders}>设置 Provider</Button>}/>}
-          {mode.kind === 'bind' && <SettingsRow title="权限" value="只读（不联网）" />}
+          <SettingsRow className="group-choice-row" title="Provider" trailing={<SettingChoices<ProviderTool | ''> label="执行工具" disabled={busy} value={tool ?? ''} choices={SETUP_PROVIDERS.filter(id => id === 'codex' || id === 'claude' || providerInstalled(tools?.find(item => item.tool === id)) || id === tool).map(id => ({value: id, label: providerNames[id], disabled: !ready(id)}))} onChange={value => {if (value && SETUP_PROVIDERS.includes(value as SetupProvider) && ready(value as SetupProvider)) setPickedTool(toolSchema.parse(value));}}/>} />
+          {(!tool || !ready(tool)) && <SettingsRow title="Provider 尚未就绪" description={tool ? `当前选择不可用：${configureProvider(device, tool)}或选别的 Provider。` : `请先${onDevice(device, '安装并配置好一个 Provider')}。`} trailing={onOpenProviders && <Button disabled={busy} onClick={onOpenProviders}>设置 Provider</Button>}/>}
+          {mode.kind === 'bind' && (tool && isAcpTool(tool)
+            ? <SettingsRow title="权限" value="完全访问" description={`${providerNames[tool]} 暂不支持只读沙箱，绑定后将使用「完全访问」。${FULL_ACCESS_WARNING}`} />
+            : <SettingsRow title="权限" value="只读（不联网）" />)}
           {/* 新建的群默认就是完全访问（devices-ui-2 4.10），在这里说出来并带上第 15 节的警示。 */}
           {mode.kind === 'create' && <SettingsRow title="权限" value="完全访问" description={FULL_ACCESS_WARNING} />}
         </SettingsGroup>

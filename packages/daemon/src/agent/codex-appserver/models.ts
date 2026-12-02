@@ -2,7 +2,8 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } fro
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expandHome } from '../../platform/home-path';
-import type { ModelInfo, ReasoningEffort } from '../types';
+import { REASONING_EFFORTS, type ModelInfo, type ReasoningEffort } from '../types';
+import { inferModelVendor } from '../acp/models';
 import { binFingerprint, withModelDiscoveryClient } from './client-pool';
 import { codexVersionAsync } from './locate';
 
@@ -21,9 +22,12 @@ interface RawModel {
 }
 
 interface ModelConfig {
+  model?: string | null;
+  model_reasoning_effort?: string | null;
   model_catalog_json?: string | null;
   model_provider?: string;
   model_providers?: Record<string, unknown>;
+  profiles?: Record<string, { model?: string | null; model_reasoning_effort?: string | null } | undefined> | null;
   cli_auth_credentials_store?: string;
   features?: Record<string, boolean>;
 }
@@ -65,14 +69,22 @@ type Catalog = Awaited<ReturnType<typeof discoverCodexModels>>;
 export function createCodexCatalogCache(discover: typeof discoverCodexModels = discoverCodexModels) {
   let cached: { bin: string; key: string; remote: string; value: Catalog } | undefined;
   let knownCatalogPath: string | undefined;
+  let lastError: string | undefined;
   let flight: { bin: string; key: string; remote: string; refresh: boolean; promise: Promise<ModelInfo[]> } | undefined;
   const currentKey = (bin: string, catalogPath?: string) => codexModelCacheKey(bin, catalogPath);
   const peek = (bin: string): ModelInfo[] | undefined => {
     if (!cached || cached.bin !== bin || cached.key !== currentKey(bin, cached.value.catalogPath) || cached.remote !== codexRemoteCacheKey()) return;
     return cached.value.expiresAt > Date.now() ? cached.value.models : cached.value.models.map(({serviceTiers: _tiers, ...model}) => model);
   };
+  const peekNote = (bin: string): string | undefined => {
+    if (!cached || cached.bin !== bin || cached.key !== currentKey(bin, cached.value.catalogPath)) return undefined;
+    return cached.value.note;
+  };
+  const peekError = (): string | undefined => lastError;
   return {
     peek,
+    peekNote,
+    peekError,
     async read(bin: string, refresh = false): Promise<ModelInfo[]> {
       const hit = peek(bin);
       if (!refresh && hit) return hit;
@@ -87,12 +99,25 @@ export function createCodexCatalogCache(discover: typeof discoverCodexModels = d
       cached = undefined;
       const entry = { bin, key, remote, refresh, promise: Promise.resolve([] as ModelInfo[]) };
       entry.promise = (async () => {
-        const value = await discover(bin);
-        if (key !== currentKey(bin, priorPath)) throw new Error('Codex configuration changed during discovery');
-        if (flight !== entry) throw new Error('Codex model discovery was superseded');
-        cached = { bin, key: currentKey(bin, value.catalogPath), remote: codexRemoteCacheKey(), value };
-        knownCatalogPath = value.catalogPath;
-        return peek(bin) ?? [];
+        try {
+          const value = await discover(bin);
+          if (key !== currentKey(bin, priorPath)) throw new Error('Codex configuration changed during discovery');
+          if (flight !== entry) throw new Error('Codex model discovery was superseded');
+          cached = { bin, key: currentKey(bin, value.catalogPath), remote: codexRemoteCacheKey(), value };
+          knownCatalogPath = value.catalogPath;
+          lastError = undefined;
+          return peek(bin) ?? [];
+        } catch (error) {
+          if (flight === entry) {
+            const raw = error instanceof Error ? error.message : String(error ?? '');
+            lastError = /timeout|timed out/i.test(raw)
+              ? 'Codex 模型列表读取超时，请检查本机 Codex 是否正常运行。'
+              : /exit|closed/i.test(raw)
+                ? 'Codex 进程异常退出，请在终端运行 `codex` 检查配置与登录状态。'
+                : '无法读取 Codex 模型列表，请检查本机 Codex 配置（config.toml）与登录状态。';
+          }
+          throw error;
+        }
       })().finally(() => { if (flight === entry) flight = undefined; });
       flight = entry;
       return entry.promise;
@@ -168,22 +193,75 @@ function mapModel(model: RawModel): ModelInfo {
   const supportedEfforts = (model.supportedReasoningEfforts ?? [])
     .map(effort => effort.reasoningEffort)
     .filter(nativeEffort);
+  const id = model.model || model.id;
   return {
     // Native picker IDs and the model sent to inference need not be identical.
-    id: model.model || model.id,
+    id,
     displayName: model.displayName ?? model.model ?? model.id,
     description: model.description ?? '',
     hidden: model.hidden ?? false,
     isDefault: model.isDefault ?? false,
     supportedEfforts,
     defaultEffort: nativeEffort(model.defaultReasoningEffort) ? model.defaultReasoningEffort : supportedEfforts[0] ?? 'medium',
+    vendor: inferModelVendor(id, 'OpenAI'),
   };
 }
 
+/**
+ * When a user configures a third-party/custom `model_provider` in `~/.codex/config.toml`
+ * without `model_catalog_json`, Codex's `model/list` still only returns bundled OpenAI
+ * presets and omits the user's configured `model` / `profiles.*.model`.
+ * Mirror those configured models at the top so third-party Codex users immediately see
+ * the exact models they configured in Codex without hand-typing custom IDs in Vonvon.
+ */
+function withCustomProviderConfiguredModels(
+  models: ModelInfo[],
+  config: ModelConfig,
+  hiddenIds: ReadonlySet<string>,
+): { models: ModelInfo[]; note?: string } {
+  if (officialRouting(config) || config.model_catalog_json || !models.length) return { models };
+  const extras: ModelInfo[] = [];
+  const existingIds = new Set(models.map(m => m.id));
+  const added = new Set<string>();
+  const addConfigured = (rawId: string | null | undefined, rawEffort: string | null | undefined, isPrimary: boolean, sourceLabel: string) => {
+    const id = rawId?.trim();
+    if (!id || added.has(id) || existingIds.has(id) || hiddenIds.has(id)) return;
+    added.add(id);
+    const effort: ReasoningEffort = nativeEffort(rawEffort) ? rawEffort : 'medium';
+    extras.push({
+      id,
+      displayName: id,
+      description: sourceLabel,
+      hidden: false,
+      isDefault: isPrimary,
+      supportedEfforts: [...REASONING_EFFORTS],
+      defaultEffort: effort,
+      source: sourceLabel,
+      vendor: inferModelVendor(id),
+    });
+  };
+  addConfigured(config.model, config.model_reasoning_effort, true, '来自 Codex config.toml');
+  if (config.profiles && typeof config.profiles === 'object') {
+    for (const [profileName, profile] of Object.entries(config.profiles)) {
+      if (!profile || typeof profile !== 'object') continue;
+      addConfigured(profile.model, profile.model_reasoning_effort, false, `来自 Codex profile (${profileName})`);
+    }
+  }
+  const providerLabel = config.model_provider && config.model_provider !== 'openai'
+    ? config.model_provider
+    : '自定义接口';
+  const note = `当前 Codex 使用第三方接口（${providerLabel}），已同步 config.toml 中配置的模型；如需在 Codex /model 和 Vonvon 中列出全部中转模型，可在 Codex 配置 model_catalog_json。`;
+  if (!extras.length) return { models, note };
+  const hasPrimary = extras.some(m => m.isDefault);
+  const rest = hasPrimary ? models.map(m => ({ ...m, isDefault: false })) : models;
+  return { models: [...extras, ...rest], note };
+}
+
 /** Mirror the CLI /model catalog: fetch native presets, hide non-picker rows,
- * and preserve native order, names, capabilities and default flags. A current
- * config.model that is absent from the picker must not become an extra choice. */
-export async function discoverCodexModels(bin: string): Promise<{ models: ModelInfo[]; catalogPath?: string; expiresAt: number }> {
+ * and preserve native order, names, capabilities and default flags. Official
+ * routing keeps strict /model parity; third-party model_providers without a
+ * model_catalog_json also surface config.model and profile models from config.toml. */
+export async function discoverCodexModels(bin: string): Promise<{ models: ModelInfo[]; catalogPath?: string; expiresAt: number; note?: string }> {
   return withModelDiscoveryClient(bin, async client => {
     const reply = await client.request<{ config?: ModelConfig }>('config/read', { includeLayers: false, cwd: homedir() });
     const config = reply.config ?? {};
@@ -191,13 +269,19 @@ export async function discoverCodexModels(bin: string): Promise<{ models: ModelI
     const catalogPath = path ? resolve(codexHome(), expandHome(path, homedir())) : undefined;
     const catalogVersion = catalogPath ? fileVersion(catalogPath) : undefined;
     const rawModels: RawModel[] = [];
+    const hiddenIds = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {
       // The TUI also fetches hidden rows and applies !hidden before rendering.
       const page = await client.request<{ data?: RawModel[]; nextCursor?: string | null }>('model/list', { limit: 50, includeHidden: true, ...(cursor ? { cursor } : {}) });
       for (const raw of page.data ?? []) {
-        if (!raw.hidden) rawModels.push(raw);
+        if (raw.hidden) {
+          if (raw.model) hiddenIds.add(raw.model);
+          if (raw.id) hiddenIds.add(raw.id);
+        } else {
+          rawModels.push(raw);
+        }
       }
       cursor = page.nextCursor || undefined;
       if ((cursor && cursors.has(cursor)) || rawModels.length > 1000 || cursors.size >= 100) throw new Error('Invalid Codex model catalog pagination');
@@ -213,7 +297,7 @@ export async function discoverCodexModels(bin: string): Promise<{ models: ModelI
         if (Object.hasOwn(requirements, 'requirements')) cache = remoteCatalog(config, await codexVersionAsync(bin));
       }
     } catch { /* Unknown access never exposes an acceleration option. */ }
-    const models = rawModels.map(raw => {
+    const baseModels = rawModels.map(raw => {
       const model = mapModel(raw);
       const observed = cache?.models.find(item => item.slug === model.id);
       if (!observed) return model;
@@ -222,8 +306,13 @@ export async function discoverCodexModels(bin: string): Promise<{ models: ModelI
         && requirements && enabledTier(tier.id, config, requirements));
       return model;
     });
+    const { models, note } = withCustomProviderConfiguredModels(baseModels, config, hiddenIds);
     if (catalogPath && fileVersion(catalogPath) !== catalogVersion) throw new Error('Codex model catalog changed during discovery');
-    return { models, ...(catalogPath ? { catalogPath } : {}), expiresAt: cache
-      ? Date.parse(cache.fetched_at) + MODEL_CATALOG_TTL_MS : Date.now() + 30_000 };
+    return {
+      models,
+      ...(catalogPath ? { catalogPath } : {}),
+      ...(note ? { note } : {}),
+      expiresAt: cache ? Date.parse(cache.fetched_at) + MODEL_CATALOG_TTL_MS : Date.now() + 30_000,
+    };
   });
 }

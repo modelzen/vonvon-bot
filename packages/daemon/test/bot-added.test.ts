@@ -118,7 +118,12 @@ it.each([undefined, '这台电脑是 Linux，只能完全访问'])('s36b 18: the
   if (warning) expect(card()).toContain(warning);
   else expect(card()).not.toContain('这台电脑是 Linux');
 });
-it('s36b 19: every catalog backend permits the fixed read-only setup default', () => { for (const backend of BACKEND_CATALOG) expect(bindModeFor(backend.id)).toBeUndefined(); });
+it('s36b 19: sandbox-capable backends permit read-only setup default; full-only ACP backends resolve to full', () => {
+  for (const backend of BACKEND_CATALOG) {
+    const expectsFull = backend.supportedModes !== undefined && !backend.supportedModes.includes('qa');
+    expect(bindModeFor(backend.id)).toBe(expectsFull ? 'full' : undefined);
+  }
+});
 it('s36b 20: a hung sweep preserves the candidate, logs failure, and retries on redelivery (main fails)', async () => {
   const h = harness(); h.getChatInfo.mockImplementation(stall); vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   const added = h.app.onBotAddedToChat(event()); await vi.waitFor(() => expect(h.getChatInfo).toHaveBeenCalledTimes(2)); await vi.advanceTimersByTimeAsync(3000); await added;

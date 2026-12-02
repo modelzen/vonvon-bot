@@ -3,6 +3,8 @@ import { DEFAULT_BACKEND_ID } from './types';
 import { catalogBackendIds } from './catalog';
 import { CodexAppServerBackend } from './codex-appserver/backend';
 import { ClaudeAgentBackend } from './claude-agent/backend';
+import { AcpAgentBackend } from './acp/backend';
+import { ACP_PROVIDER_SPECS } from './acp/presets';
 
 export { DEFAULT_BACKEND_ID } from './types';
 
@@ -19,6 +21,7 @@ export { DEFAULT_BACKEND_ID } from './types';
 const REGISTRY = new Map<string, () => AgentBackend>([
   ['codex-appserver', () => new CodexAppServerBackend()],
   ['claude-agent', () => new ClaudeAgentBackend()],
+  ...ACP_PROVIDER_SPECS.map((spec): [string, () => AgentBackend] => [spec.id, () => new AcpAgentBackend(spec)]),
 ]);
 
 /** Registered backend ids（从 catalog 派生 —— catalog 是单一注册入口）。 */
@@ -72,3 +75,7 @@ export {
   type InstallResult,
   type InstallProgress,
 } from './installer';
+export { ACP_PROVIDER_SPECS, acpSpecById, acpSpecByTool } from './acp/presets';
+export { AcpAgentBackend, clearAcpBackendCaches } from './acp/backend';
+export { resolveAcpBinary } from './acp/locate';
+export { closeAllAcpJudgeProcesses } from './acp/judge-process';

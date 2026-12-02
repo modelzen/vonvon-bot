@@ -36,9 +36,13 @@ function isSavedValue(value: unknown): value is string | null {
   );
 }
 
-/** Only absence means legacy/unconfigured. Broken state must not silently make
- * a restart select a different Codex executable. */
-export function readServiceCodexBin(appDir: string = paths.appDir): ServiceCodexBin {
+interface ServiceEnvironmentRecord {
+  version: 1;
+  codexBin: string | null;
+  providerBins?: Record<string, string | null>;
+}
+
+function readServiceEnvironmentRecord(appDir: string = paths.appDir): ServiceEnvironmentRecord | undefined {
   const file = join(appDir, FILE_NAME);
   let content: string;
   try {
@@ -60,7 +64,61 @@ export function readServiceCodexBin(appDir: string = paths.appDir): ServiceCodex
   ) {
     throw new Error('后台服务 Codex 配置格式无效（需要版本 1 及绝对路径或 null）：' + file);
   }
-  return record.codexBin;
+  const rawProviderBins = 'providerBins' in record ? record.providerBins : undefined;
+  let providerBins: Record<string, string | null> | undefined;
+  if (rawProviderBins !== undefined) {
+    if (!rawProviderBins || typeof rawProviderBins !== 'object' || Array.isArray(rawProviderBins)) {
+      throw new Error('后台服务 Provider 路径配置格式无效：' + file);
+    }
+    providerBins = {};
+    for (const [key, value] of Object.entries(rawProviderBins as Record<string, unknown>)) {
+      if (!/^[a-z][a-z0-9-]{0,79}$/.test(key) || !isSavedValue(value)) {
+        throw new Error(`后台服务 Provider ${key} 路径配置格式无效：` + file);
+      }
+      providerBins[key] = value;
+    }
+  }
+  return {
+    version: 1,
+    codexBin: record.codexBin,
+    ...(providerBins ? { providerBins } : {}),
+  };
+}
+
+function writeServiceEnvironmentRecord(record: ServiceEnvironmentRecord, appDir: string = paths.appDir): void {
+  mkdirSync(appDir, { recursive: true });
+  const file = join(appDir, FILE_NAME);
+  const temporary = file + '.tmp-' + process.pid + '-' + randomUUID();
+  const payload = record.providerBins && Object.keys(record.providerBins).length > 0
+    ? { version: 1, codexBin: record.codexBin, providerBins: record.providerBins }
+    : { version: 1, codexBin: record.codexBin };
+  try {
+    writeFileSync(temporary, JSON.stringify(payload) + '\n', {
+      encoding: 'utf8',
+      mode: 0o600,
+      flag: 'wx',
+    });
+    renameSync(temporary, file);
+  } finally {
+    // If replacement failed, retain the previous record and remove only our temp.
+    try { rmSync(temporary, { force: true }); } catch { /* keep the original error */ }
+  }
+}
+
+/** Only absence means legacy/unconfigured. Broken state must not silently make
+ * a restart select a different Codex executable. */
+export function readServiceCodexBin(appDir: string = paths.appDir): ServiceCodexBin {
+  return readServiceEnvironmentRecord(appDir)?.codexBin;
+}
+
+/** Per-provider saved executable overrides (backendId -> absolute path or null). */
+export function readProviderBins(appDir: string = paths.appDir): Record<string, string | null> {
+  return { ...(readServiceEnvironmentRecord(appDir)?.providerBins ?? {}) };
+}
+
+export function readProviderBin(backendId: string, appDir: string = paths.appDir): ServiceCodexBin {
+  if (backendId === 'codex-appserver') return readServiceCodexBin(appDir);
+  return readServiceEnvironmentRecord(appDir)?.providerBins?.[backendId];
 }
 
 /** Only installation may change the saved choice from the caller's environment.
@@ -78,18 +136,29 @@ export function saveServiceCodexBin(
 ): void {
   if (value === undefined) return;
   if (!isSavedValue(value)) throw new Error('保存的 CODEX_BIN 必须是绝对路径或 null。');
-  mkdirSync(appDir, { recursive: true });
-  const file = join(appDir, FILE_NAME);
-  const temporary = file + '.tmp-' + process.pid + '-' + randomUUID();
-  try {
-    writeFileSync(temporary, JSON.stringify({ version: 1, codexBin: value }) + '\n', {
-      encoding: 'utf8',
-      mode: 0o600,
-      flag: 'wx',
-    });
-    renameSync(temporary, file);
-  } finally {
-    // If replacement failed, retain the previous record and remove only our temp.
-    try { rmSync(temporary, { force: true }); } catch { /* keep the original error */ }
+  const existing = readServiceEnvironmentRecord(appDir);
+  writeServiceEnvironmentRecord({
+    version: 1,
+    codexBin: value,
+    ...(existing?.providerBins ? { providerBins: existing.providerBins } : {}),
+  }, appDir);
+}
+
+export function saveProviderBins(
+  updates: Record<string, string | null>,
+  appDir: string = paths.appDir,
+): void {
+  const existing = readServiceEnvironmentRecord(appDir);
+  let codexBin = existing?.codexBin ?? null;
+  const providerBins: Record<string, string | null> = { ...(existing?.providerBins ?? {}) };
+  for (const [backendId, value] of Object.entries(updates)) {
+    if (!/^[a-z][a-z0-9-]{0,79}$/.test(backendId)) throw new Error(`无效的 Provider ID：${backendId}`);
+    if (!isSavedValue(value)) throw new Error(`保存的 ${backendId} 执行路径必须是绝对路径或 null。`);
+    if (backendId === 'codex-appserver') {
+      codexBin = value;
+    } else {
+      providerBins[backendId] = value;
+    }
   }
+  writeServiceEnvironmentRecord({ version: 1, codexBin, providerBins }, appDir);
 }
