@@ -239,10 +239,15 @@ export class AcpAgentBackend implements AgentBackend {
 
   /**
    * Observe per-session configOptions updates WITHOUT mutating the shared catalog's `isDefault`
-   * or leaking one model's `supportedEfforts` onto other models. Only updates the verified effort
-   * capability of the specifically active model if that model is already present in the shared cache.
+   * OR overwriting an already-discovered `defaultEffort` with a session's chosen effort.
+   * Updates only verified `supportedEfforts` for the currently active model, and initializes
+   * `defaultEffort` only on first observation after switching to a model whose efforts were unknown.
    */
-  private observeSessionModelEfforts(bin: string, configOptions: AcpConfigOption[]): void {
+  private observeSessionModelEfforts(
+    bin: string,
+    configOptions: AcpConfigOption[],
+    allowInitialDefault = false,
+  ): void {
     const key = acpCatalogCacheKey(this.spec, bin);
     const existing = modelCaches.get(this.id);
     if (!existing || existing.key !== key || !existing.models?.length) return;
@@ -250,12 +255,16 @@ export class AcpAgentBackend implements AgentBackend {
     const activeId = extracted.currentModelId;
     if (!activeId) return;
     const nextEfforts = extracted.supportedEfforts ?? [];
-    const nextDefault = extracted.currentThoughtLevel
+    const discoveredDefault = extracted.currentThoughtLevel
       ?? (nextEfforts.includes('medium') ? 'medium' : nextEfforts[0] ?? 'medium');
-    existing.models = existing.models.map(model => model.id !== activeId ? model : {
-      ...model,
-      supportedEfforts: [...nextEfforts],
-      defaultEffort: nextDefault,
+    existing.models = existing.models.map(model => {
+      if (model.id !== activeId) return model;
+      const keepExistingDefault = !allowInitialDefault || model.supportedEfforts.length > 0;
+      return {
+        ...model,
+        supportedEfforts: [...nextEfforts],
+        ...(keepExistingDefault ? {} : { defaultEffort: discoveredDefault }),
+      };
     });
   }
 
@@ -289,7 +298,7 @@ export class AcpAgentBackend implements AgentBackend {
         extracted.supportedEfforts,
         opts.model,
         opts.effort,
-        options => this.observeSessionModelEfforts(bin, options),
+        (options, allowInitialDefault) => this.observeSessionModelEfforts(bin, options, allowInitialDefault),
       );
       return new AcpThread({
         spec: this.spec,
@@ -300,7 +309,7 @@ export class AcpAgentBackend implements AgentBackend {
         currentModel: applied.model,
         currentEffort: applied.effort,
         pendingInstructions: opts.profile?.instructions,
-        onConfigOptionsObserved: options => this.observeSessionModelEfforts(bin, options),
+        onConfigOptionsObserved: (options, allowInitialDefault) => this.observeSessionModelEfforts(bin, options, allowInitialDefault),
       });
     } catch (error) {
       await client.close(2_000).catch(() => undefined);
@@ -356,7 +365,7 @@ export class AcpAgentBackend implements AgentBackend {
         initialSupportedEfforts,
         opts.model,
         opts.effort,
-        options => this.observeSessionModelEfforts(bin, options),
+        (options, allowInitialDefault) => this.observeSessionModelEfforts(bin, options, allowInitialDefault),
       );
       return new AcpThread({
         spec: this.spec,
@@ -366,7 +375,7 @@ export class AcpAgentBackend implements AgentBackend {
         supportedEfforts: applied.supportedEfforts,
         currentModel: applied.model,
         currentEffort: applied.effort,
-        onConfigOptionsObserved: options => this.observeSessionModelEfforts(bin, options),
+        onConfigOptionsObserved: (options, allowInitialDefault) => this.observeSessionModelEfforts(bin, options, allowInitialDefault),
       });
     } catch (error) {
       await client.close(2_000).catch(() => undefined);
@@ -382,7 +391,7 @@ export class AcpAgentBackend implements AgentBackend {
     initialSupportedEfforts: string[] | undefined,
     model?: string,
     effort?: string,
-    onConfigOptionsObserved?: (options: AcpConfigOption[]) => void,
+    onConfigOptionsObserved?: (options: AcpConfigOption[], allowInitialDefault?: boolean) => void,
   ): Promise<{
     model?: string;
     effort?: string;
@@ -407,7 +416,7 @@ export class AcpAgentBackend implements AgentBackend {
             ...(refreshed.configOptionIds.thoughtLevel ? { thoughtLevel: refreshed.configOptionIds.thoughtLevel } : {}),
           };
           supportedEfforts = refreshed.supportedEfforts;
-          onConfigOptionsObserved?.(reply.configOptions);
+          onConfigOptionsObserved?.(reply.configOptions, true);
         }
       } else {
         await client.request('session/set_model', {
@@ -432,7 +441,7 @@ export class AcpAgentBackend implements AgentBackend {
             ...(refreshed.configOptionIds.thoughtLevel ? { thoughtLevel: refreshed.configOptionIds.thoughtLevel } : {}),
           };
           supportedEfforts = refreshed.supportedEfforts;
-          onConfigOptionsObserved?.(reply.configOptions);
+          onConfigOptionsObserved?.(reply.configOptions, false);
         }
       }).catch(err => {
         log.warn('agent', 'acp-initial-effort-failed', { backend: this.id, effort, error: sanitizeAcpError(err) });

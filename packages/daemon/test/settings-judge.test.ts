@@ -9,6 +9,7 @@ import { createSettingsOwner, type SettingsOwnerDeps } from '../src/admin/settin
 import { parseModelQuery, parseSettingsEdit } from '../src/admin/settings-parse';
 import type { AgentSettingsView, JudgeSelection, ProjectSettingsView } from '../src/admin/settings-types';
 import { addProject, getProjectByName, updateProject } from '../src/project/registry';
+import { prepareNewGroupSettings } from '../src/project/initial-settings';
 import {writeJudgeModels} from '../src/judge/global-models';
 import { readSmartPrompt } from '../src/judge/smart-file';
 import { DEFAULT_SMART_PROMPT, JUDGE_CLAUDE_NOTE, JUDGE_CODEX_NOTE, JUDGE_FORMAT_LINES, JUDGE_INPUT_EXAMPLE } from '../src/judge/prompt';
@@ -469,5 +470,31 @@ describe('s25c: a 智能 group has no 免@ in its settings', () => {
     expect(single.identity.kind).toBe('single');
     expect((await o.save({ scope: project, section: 'response', revision: single.sections.response.revision, patch: { noMention: true } })).kind).toBe('saved');
     expect((await getProjectByName('demo'))?.noMention).toBe(true);
+  });
+});
+
+describe('judge capability consistency for non-judge backends', () => {
+  it('rejects non-judge backends in prepareNewGroupSettings and avoids invalid bot effective judge defaults', async () => {
+    const agyModels = [model('gemini-4-neon', ['low', 'medium', 'high'])];
+    backends['antigravity-acp'] = { ...fake('antigravity-acp', agyModels), displayName: 'Antigravity', supportedModes: ['full'] } as unknown as AgentBackend;
+
+    await expect(prepareNewGroupSettings(
+      { backend: 'antigravity-acp', kind: 'smart', judge: { kind: 'llm', backend: 'antigravity-acp', model: 'gemini-4-neon' } },
+      { backendFor: id => backends[id] ?? backends['codex-appserver']!, readKey: async id => secrets[id] },
+    )).rejects.toThrow('Antigravity 暂不支持作为决策判断模型');
+
+    // When a Bot's default execution backend does not support Judge yet, effective judge falls back
+    // to a real judge-capable provider instead of pairing antigravity-acp with Codex's gpt-6-luna.
+    cfg.preferences = { ...cfg.preferences, defaults: { ...cfg.preferences?.defaults, backend: 'antigravity-acp' } };
+    await saveConfig(cfg);
+    const botView = await owner().read(agent) as AgentSettingsView;
+    expect(botView.sections.judge.effective.selection).toEqual({
+      kind: 'llm',
+      backend: 'codex-appserver',
+      model: 'gpt-6-luna',
+      effort: 'low',
+    });
+    expect(botView.judgeByBackend).not.toHaveProperty('antigravity-acp');
+    expect(botView.judgeByBackend).not.toHaveProperty('opencode-acp');
   });
 });

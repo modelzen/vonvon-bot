@@ -138,7 +138,7 @@ export interface AcpThreadOptions {
   currentModel?: string;
   currentEffort?: ReasoningEffort;
   pendingInstructions?: string;
-  onConfigOptionsObserved?: (options: AcpConfigOption[]) => void;
+  onConfigOptionsObserved?: (options: AcpConfigOption[], allowInitialDefault?: boolean) => void;
 }
 
 export class AcpThread implements AgentThread {
@@ -152,7 +152,7 @@ export class AcpThread implements AgentThread {
   private currentModel: string | undefined;
   private currentEffort: ReasoningEffort | undefined;
   private pendingInstructions: string | undefined;
-  private readonly onConfigOptionsObserved?: (options: AcpConfigOption[]) => void;
+  private readonly onConfigOptionsObserved?: (options: AcpConfigOption[], allowInitialDefault?: boolean) => void;
   private closed = false;
   private closing: Promise<void> | undefined;
 
@@ -325,7 +325,7 @@ export class AcpThread implements AgentThread {
     };
   }
 
-  private applyObservedConfigOptions(configOptions: AcpConfigOption[]): void {
+  private applyObservedConfigOptions(configOptions: AcpConfigOption[], allowInitialDefault = false): void {
     const extracted = extractAcpModels({ configOptions }, this.spec.vendor);
     this.configOptionIds = {
       ...(extracted.configOptionIds.model ?? this.configOptionIds.model ? { model: extracted.configOptionIds.model ?? this.configOptionIds.model } : {}),
@@ -333,7 +333,7 @@ export class AcpThread implements AgentThread {
     };
     this.supportedEfforts = extracted.supportedEfforts;
     this.currentEffort = extracted.currentThoughtLevel;
-    this.onConfigOptionsObserved?.(configOptions);
+    this.onConfigOptionsObserved?.(configOptions, allowInitialDefault);
   }
 
   private async applyTurnOverrides(turn?: TurnOptions): Promise<void> {
@@ -352,7 +352,7 @@ export class AcpThread implements AgentThread {
         }, 10_000);
         this.currentEffort = turn.effort;
         if (reply?.configOptions?.length) {
-          this.applyObservedConfigOptions(reply.configOptions);
+          this.applyObservedConfigOptions(reply.configOptions, false);
           this.currentEffort = turn.effort;
         }
       } catch (err) {
@@ -369,7 +369,7 @@ export class AcpThread implements AgentThread {
         value: model,
       }, 10_000);
       if (reply?.configOptions?.length) {
-        this.applyObservedConfigOptions(reply.configOptions);
+        this.applyObservedConfigOptions(reply.configOptions, true);
       }
       return;
     }

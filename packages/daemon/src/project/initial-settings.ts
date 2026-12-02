@@ -1,4 +1,4 @@
-import {DEFAULT_SMART_RULES, decisionEndpointProblem, groupDecisionSchema, type GroupDecision} from '@vonvon/protocol';
+import {DEFAULT_SMART_RULES, backendLabel, decisionEndpointProblem, groupDecisionSchema, type GroupDecision} from '@vonvon/protocol';
 import {createBackend} from '../agent';
 import type {AgentBackend, ModelInfo} from '../agent/types';
 import {resolveProjectModelAccess} from '../config/execution';
@@ -6,7 +6,7 @@ import {getSecret} from '../config/keystore';
 import {decisionProvider} from '../judge/decision';
 import {parseModelId} from '../agent/model-id';
 import {defaultJudgeProvider, defaultProviderChoice, readJudgeModels, type JudgeProvider} from '../judge/global-models';
-import {defaultJudgeModel} from '../judge/model';
+import {defaultJudgeModel, isJudgeCapableBackend} from '../judge/model';
 import type {JudgeSelectionStored} from '../judge/types';
 import {API_KEY_SHAPE} from '@vonvon/protocol';
 import type {Project, SessionMode} from './registry';
@@ -88,6 +88,9 @@ export async function prepareNewGroupSettings(input:{backend:string; kind:Sessio
     if (judge.kind==='decision') {
       await requireDecisionKey(judge.provider,deps.readKey,deps.readJudgeModels);
     } else {
+      if (!isJudgeCapableBackend(judge.backend)) {
+        throw new Error(`${backendLabel(judge.backend)} 暂不支持作为决策判断模型`);
+      }
       const selectedModel = judge.model;
       const info=(await catalog(judge.backend)).find(item=>item.id===selectedModel && !item.hidden);
       if (!judge.custom && !info) throw new Error('决策模型已不在可用列表中，请重新选择。');

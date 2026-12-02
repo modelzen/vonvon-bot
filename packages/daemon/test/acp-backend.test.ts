@@ -216,6 +216,37 @@ rl.on('line', (line) => {
       }
       return send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: options } });
     }
+    if (process.env.MOCK_ACP_DYNAMIC_EFFORT === '1' && msg.params?.configId === 'thought_level') {
+      return send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'reasoner-pro',
+              options: [
+                { value: 'base-fast', name: 'Base Fast' },
+                { value: 'reasoner-pro', name: 'Reasoner Pro' },
+              ],
+            },
+            {
+              id: 'thought_level',
+              category: 'thought_level',
+              type: 'select',
+              currentValue: msg.params.value,
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+              ],
+            },
+          ],
+        },
+      });
+    }
     return send({ jsonrpc: '2.0', id: msg.id, result: {} });
   }
   if (msg.method === 'session/close') {
@@ -482,12 +513,16 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
       'thought_level=high',
     ]);
 
-    // Verify per-session model selection NEVER mutates the shared catalog's default model or leaks efforts onto other models.
+    // Verify per-session model/effort selection NEVER mutates the shared catalog's default model,
+    // NEVER leaks efforts onto other models, and NEVER overwrites a model's native defaultEffort
+    // even when different sessions choose different efforts (high vs low).
+    const secondSession = await backend.startThread({ cwd: dir, mode: 'full', model: 'reasoner-pro', effort: 'low' });
+    await secondSession.close();
     const cachedAfterSession = await backend.listModels();
     const basicAfter = cachedAfterSession.find(m => m.id === 'base-fast');
     const reasonerAfter = cachedAfterSession.find(m => m.id === 'reasoner-pro');
     expect(basicAfter).toMatchObject({ isDefault: true, supportedEfforts: [] });
-    expect(reasonerAfter).toMatchObject({ isDefault: false, supportedEfforts: ['low', 'medium', 'high'] });
+    expect(reasonerAfter).toMatchObject({ isDefault: false, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' });
 
     // Verify extractAcpModels scopes thought_level strictly to verified models (active model + explicit availableModels variants).
     const extracted = extractAcpModels({

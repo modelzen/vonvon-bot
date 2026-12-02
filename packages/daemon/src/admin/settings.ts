@@ -4,7 +4,7 @@ import { adminCandidates } from './admin-candidates';
 import { ToolRefusal } from '../agent/entry/tools';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { DEFAULT_DM_SMART_RULES, FULL_ACCESS_WARNING, JUDGE_PROVIDER_IDS, JUDGE_SELECTION_KINDS, backendLabel, decisionEndpointProblem } from '@vonvon/protocol';
+import { DEFAULT_DM_SMART_RULES, FULL_ACCESS_WARNING, JUDGE_SELECTION_KINDS, backendLabel, decisionEndpointProblem } from '@vonvon/protocol';
 import type { AgentBackend, ModelInfo, ReasoningEffort } from '../agent/types';
 import { backendIds } from '../agent';
 import { parseModelId } from '../agent/model-id';
@@ -20,7 +20,7 @@ import { currentCommentInstructions, DEFAULT_COMMENT_INSTRUCTIONS, saveCommentIn
 import { voiceView } from '../voice/view';
 import { keyStatus } from './secrets';
 import { DECISION_FORMAT_LINES, DECISION_INPUT_EXAMPLE, decisionProvider, decisionProviders, keyMissingText } from '../judge/decision';
-import { DECISION_PROVIDER_ID, parseStoredJudge, resolveJudgeModel, judgeBackendId } from '../judge/model';
+import { DECISION_PROVIDER_ID, isJudgeCapableBackend, parseStoredJudge, resolveJudgeModel, judgeBackendId } from '../judge/model';
 import { JUDGE_CLAUDE_NOTE, JUDGE_CODEX_NOTE, JUDGE_FORMAT_LINES, JUDGE_INPUT_EXAMPLE } from '../judge/prompt';
 import { readSmartPrompt, SMART_MAX_CHARS, SmartPromptError, composeSmartRules, resolveSmartRules, rulesFromSmartPrompt } from '../judge/smart-file';
 import type { JudgeSelectionStored } from '../judge/types';
@@ -131,8 +131,7 @@ const agentEffects: {
 const JUDGE_NOTES: Record<string, string> = { 'codex-appserver': JUDGE_CODEX_NOTE, 'claude-agent': JUDGE_CLAUDE_NOTE };
 /** Native execution backends that currently support smart-mode judgement. */
 function judgeBackendIds(): string[] {
-  const allowed = new Set<string>(JUDGE_PROVIDER_IDS);
-  return backendIds().filter(id => allowed.has(id));
+  return backendIds().filter(isJudgeCapableBackend);
 }
 /** A stored judge setting, or nothing when unset or unusable (the judge ignores those too). */
 function storedJudge(value: unknown): JudgeSelectionStored | undefined {
@@ -548,8 +547,11 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
   /** What a group on `backend` judges with (design 2.5), as a selection. */
   function judgeEffective(backend: string, layers: { group?: JudgeSelectionStored; bot?: JudgeSelectionStored }): T.AgentSections['judge'] {
     const active = layers.group ?? layers.bot;
-    const actualBackend = judgeBackendId(backend, layers.group ?? (layers.bot?.kind === 'llm' ? undefined : layers.bot));
-    const { model, effort, provider } = resolveJudgeModel(actualBackend, layers, peekModels(actualBackend));
+    const effectiveLayers = !active && !isJudgeCapableBackend(backend)
+      ? { ...layers, group: { kind: 'default' as const } }
+      : layers;
+    const actualBackend = judgeBackendId(backend, effectiveLayers.group ?? (effectiveLayers.bot?.kind === 'llm' ? undefined : effectiveLayers.bot));
+    const { model, effort, provider } = resolveJudgeModel(actualBackend, effectiveLayers, peekModels(actualBackend));
     if (active?.kind === 'provider' && !layers.group) return { selection: active };
     return { selection: provider ? { kind: 'decision', provider, model } : { kind: 'llm', backend: actualBackend, model, ...(effort ? { effort } : {}) } };
   }
