@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  normalizeServiceCodexBin, readServiceCodexBin, saveServiceCodexBin, selectInstallCodexBin,
+  normalizeServiceCodexBin, readProviderBin, readServiceCodexBin, saveProviderBins, saveServiceCodexBin, selectInstallCodexBin,
 } from '../src/service/codex-bin';
 
 let root: string;
@@ -126,6 +126,40 @@ describe('saved service Codex selection', () => {
   it('distinguishes an unreadable record from an absent record', () => {
     mkdirSync(recordPath(), { recursive: true }); // readFile fails with EISDIR on both platforms
     expect(() => readServiceCodexBin(appDir)).toThrow(/无法读取/);
+  });
+
+  it('preserves unset codexBin when saving non-Codex providerBins so inherited CODEX_BIN survives restart', () => {
+    const agy = join(root, 'bin', 'agy');
+    const envCodex = join(root, 'env', 'codex');
+    vi.stubEnv('CODEX_BIN', envCodex);
+
+    saveProviderBins({ 'antigravity-acp': agy }, appDir);
+    expect(readServiceCodexBin(appDir)).toBeUndefined();
+    expect(readProviderBin('antigravity-acp', appDir)).toBe(agy);
+    expect(selectInstallCodexBin(appDir)).toBe(envCodex);
+
+    // Simulate managed daemon restart logic (bootstrap.ts): only explicit null clears CODEX_BIN.
+    const applyManagedCodexBin = (env: Record<string, string | undefined>): void => {
+      const saved = readServiceCodexBin(appDir);
+      if (saved === null) delete env.CODEX_BIN;
+      else if (saved !== undefined) env.CODEX_BIN = saved;
+    };
+    const restartEnv: Record<string, string | undefined> = { CODEX_BIN: envCodex };
+    applyManagedCodexBin(restartEnv);
+    expect(restartEnv.CODEX_BIN).toBe(envCodex);
+
+    // Restoring ACP to auto still keeps codexBin unset.
+    saveProviderBins({ 'antigravity-acp': null }, appDir);
+    expect(readServiceCodexBin(appDir)).toBeUndefined();
+    applyManagedCodexBin(restartEnv);
+    expect(restartEnv.CODEX_BIN).toBe(envCodex);
+
+    // Explicit clear of codexBin writes null and clears CODEX_BIN on next managed restart.
+    saveServiceCodexBin(null, appDir);
+    expect(readServiceCodexBin(appDir)).toBeNull();
+    applyManagedCodexBin(restartEnv);
+    expect(restartEnv.CODEX_BIN).toBeUndefined();
+    expect(readProviderBin('antigravity-acp', appDir)).toBeNull();
   });
 
   it('does not leave temporary files when replacement fails', () => {

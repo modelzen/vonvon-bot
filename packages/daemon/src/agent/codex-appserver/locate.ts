@@ -90,6 +90,10 @@ function candidateSignature(bins: string[]): string {
   return JSON.stringify(bins.map(bin => [bin, fingerprint(bin)]));
 }
 
+export function codexCandidates(opts: CodexResolutionOptions = {}): string[] {
+  return candidates(opts);
+}
+
 export function resolveCodexBin(opts: CodexResolutionOptions = {}): string | null {
   const env = opts.env ?? process.env;
   if (env.CODEX_BIN) return existsSync(env.CODEX_BIN) ? env.CODEX_BIN : null;

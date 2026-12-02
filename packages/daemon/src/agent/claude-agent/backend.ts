@@ -42,7 +42,8 @@ import { findTranscript, readCustomTitle, scanTranscript } from './transcript';
 import { foldSessionMessages, mapSessionSummary } from './history';
 import { ClaudeAgentThread, NATIVE_MEMORY_OFF, NATIVE_SCHEDULING_ENV, type TranscriptMark } from './thread';
 import { scanClaudeLocalSkillSources } from '../group-skills';
-import { claudeAccountConfigKey, claudeConfigDir, readConfiguredClaudeModel } from './configured-model';
+import { claudeAccountConfigKey, claudeConfigDir, readClaudeUserSettings, readConfiguredClaudeModel } from './configured-model';
+import { inferModelVendor } from '../acp/models';
 import { loginFromAccount, loginFromEnv, loginUnderService, readClaudeLogin } from './login';
 import { toolCommand } from '../../environment/tool-command';
 
@@ -168,7 +169,7 @@ const MODEL_DISCOVERY_TIMEOUT_MS = 30_000;
 const LOGIN_PROBE_TIMEOUT_MS = 15_000;
 // A default-loader cache is shared by transient Provider details and persistent Bot backends.
 // Injected loaders get independent caches, without retaining test SDKs for the process lifetime.
-type ClaudeModelCache = { key: string; refresh: boolean; models?: ModelInfo[]; flight?: Promise<ModelInfo[]> };
+type ClaudeModelCache = { key: string; refresh: boolean; models?: ModelInfo[]; lastError?: string; flight?: Promise<ModelInfo[]> };
 const modelCaches = new WeakMap<() => Promise<ClaudeSdkFacade>, ClaudeModelCache>();
 
 function modelFileVersion(path: string): string {
@@ -533,9 +534,16 @@ export class ClaudeAgentBackend implements AgentBackend {
         throw new Error('Claude model discovery was superseded or configuration changed');
       }
       entry.models = withConfiguredDefault(discovered.map(mapClaudeModel), this.configuredModel());
+      entry.lastError = undefined;
       return entry.models;
     } catch (err) {
       log.fail('agent', err, { backend: 'claude-agent', phase: 'supportedModels' });
+      const raw = err instanceof Error ? err.message : String(err ?? '');
+      entry.lastError = /Native CLI binary/i.test(raw)
+        ? 'Claude Agent SDK 的运行程序缺失，请重新安装 SDK。'
+        : /timed out/i.test(raw)
+          ? '读取 Claude 模型列表超时，请在终端运行 `claude` 确认本机配置正常。'
+          : '无法从 Claude Agent SDK 读取实时模型列表，请在终端运行 `claude` 确认登录或 API 配置正常。';
       return withConfiguredDefault(OFFLINE_CLAUDE_MODELS, this.configuredModel());
     } finally {
       abortController.abort();
@@ -547,6 +555,11 @@ export class ClaudeAgentBackend implements AgentBackend {
   peekModels(): ModelInfo[] | undefined {
     const entry = modelCaches.get(this.sdkLoader);
     return entry?.key === this.modelSettingsKey() ? entry.models : undefined;
+  }
+
+  lastModelError(): string | undefined {
+    const entry = modelCaches.get(this.sdkLoader);
+    return entry?.key === this.modelSettingsKey() ? entry.lastError : undefined;
   }
 
   /** 最近会话（newest first），读 ~/.claude/projects/<cwd-hash> 的 JSONL 存储——
@@ -816,16 +829,26 @@ function mapClaudeModel(model: ClaudeModelInfo, index: number): ModelInfo {
   const defaultEffort: ReasoningEffort = supportedEfforts.includes('high')
     ? 'high'
     : (supportedEfforts[0] ?? 'medium');
+  const settingsEnv = readClaudeUserSettings().env;
+  const tierTarget = model.value === 'opus' || model.value === 'opus[1m]'
+    ? settingsEnv.ANTHROPIC_DEFAULT_OPUS_MODEL?.trim()
+    : model.value === 'sonnet' || model.value === 'sonnet[1m]'
+      ? settingsEnv.ANTHROPIC_DEFAULT_SONNET_MODEL?.trim()
+      : model.value === 'haiku' || model.value === 'haiku[1m]'
+        ? (settingsEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL?.trim() || settingsEnv.ANTHROPIC_SMALL_FAST_MODEL?.trim())
+        : undefined;
   return {
     id: model.value,
     displayName: model.displayName || model.value,
-    description: model.description ?? '',
+    description: tierTarget ? `映射到 ${tierTarget}` : (model.description ?? ''),
     supportedEfforts,
     defaultEffort,
     // The SDK does not currently expose an explicit default bit. Its catalog is
     // ordered for the picker, so mark the leading model as the bridge default.
     isDefault: index === 0,
     hidden: false,
+    ...(tierTarget ? { source: tierTarget } : {}),
+    vendor: inferModelVendor(tierTarget || model.value, 'Anthropic'),
   };
 }
 

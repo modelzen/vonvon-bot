@@ -1,15 +1,18 @@
+import { BUILTIN_PROVIDERS, toolToBackendId } from '@vonvon/protocol';
 import { badArgs, CommandError } from '../command-error';
 import { print, toolLabel, withDaemon, type Daemon, type Io } from '../daemon-client';
 
-const BACKENDS = { codex: 'codex-appserver', claude: 'claude-agent' } as const;
+const KNOWN_TOOLS = BUILTIN_PROVIDERS.map(provider => provider.tool);
 
 /**
- * `vonvon provider models <codex|claude>` (cli-7-environment 4.3): every model the Provider reports, as the web page's
+ * `vonvon provider models <codex|claude|antigravity|opencode>` (cli-7-environment 4.3): every model the Provider reports, as the web page's
  * Provider list shows them. `settings models` is what one bot's picker offers for one use.
  */
 export async function runProviderModels(name: string, io: Io, daemon: Daemon = withDaemon, refresh = false): Promise<void> {
-  const backend = name === 'codex' || name === 'claude' ? BACKENDS[name] : undefined;
-  if (!backend) throw badArgs(`Provider 写 codex 或 claude，不认识「${name}」。`);
+  const normalized = name.trim();
+  const matched = BUILTIN_PROVIDERS.find(provider => provider.tool === normalized || provider.backendId === normalized);
+  const backend = matched ? toolToBackendId(matched.tool) : undefined;
+  if (!backend) throw badArgs(`Provider 写 ${KNOWN_TOOLS.join('、')}，不认识「${name}」。`);
   // the daemon starts the Provider to ask it, which can outlast the local wait. Without --refresh the daemon may answer
   // with the list it last read, as the web page's Provider list does; --refresh asks the Provider again (its 刷新).
   const reply = await daemon(call => call('读取模型列表', c => c.collaboration({ action: 'providerModels', backend, ...(refresh ? { refresh: true } : {}) }), { provider: true }));

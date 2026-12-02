@@ -261,16 +261,23 @@ describe('Codex model discovery preserves the native picker directory', () => {
     } finally { await resumed.close(); }
   });
 
-  it('does not append a configured model that the native picker directory does not contain', async () => {
-    state.config = {model: 'local-custom-model', model_provider: 'local-proxy', model_reasoning_effort: 'high'};
+  it('does not append an unlisted configured model on official OpenAI routing, while surfacing custom model_provider config.model', async () => {
+    state.config = {model: 'stale-official-model', model_provider: 'openai', model_reasoning_effort: 'high'};
     save();
     const backend = new CodexAppServerBackend();
-    const models = await backend.listModels();
+    const officialModels = await backend.listModels();
 
-    expect(models.map(model => model.id)).toEqual(['native-a', 'native-b']);
-    expect(models.some(model => model.id === 'local-custom-model')).toBe(false);
-    expect(models.filter(model => model.isDefault).map(model => model.id)).toEqual(['native-a']);
-    expect(backend.peekModels()).toEqual(models);
+    expect(officialModels.map(model => model.id)).toEqual(['native-a', 'native-b']);
+    expect(officialModels.some(model => model.id === 'stale-official-model')).toBe(false);
+    expect(officialModels.filter(model => model.isDefault).map(model => model.id)).toEqual(['native-a']);
+
+    state.config = {model: 'local-custom-model', model_provider: 'local-proxy', model_reasoning_effort: 'high'};
+    save();
+    const customModels = await backend.listModels({ refresh: true });
+    expect(customModels.map(model => model.id)).toEqual(['local-custom-model', 'native-a', 'native-b']);
+    expect(customModels[0]).toMatchObject({ id: 'local-custom-model', isDefault: true, defaultEffort: 'high', source: '来自 Codex config.toml' });
+    expect(backend.lastModelNote()).toContain('local-proxy');
+    expect(backend.peekModels()).toEqual(customModels);
     expect(calls().some(call => call.method === 'config/read')).toBe(true);
   });
 

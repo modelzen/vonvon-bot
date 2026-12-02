@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { backendLabel, formatPercent, formatTime } from "../src/index.js";
 
 describe("backendLabel", () => {
-  it("names the two backends and leaves an unknown id as it is", () => {
+  it("names the built-in backends and leaves an unknown id as it is", () => {
     expect(backendLabel("codex-appserver")).toBe("Codex");
     expect(backendLabel("claude-agent")).toBe("Claude");
+    expect(backendLabel("antigravity-acp")).toBe("Antigravity");
+    expect(backendLabel("opencode-acp")).toBe("OpenCode");
     expect(backendLabel("cursor-acp")).toBe("cursor-acp");
   });
 });
