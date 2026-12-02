@@ -5,7 +5,7 @@ import { print, toolLabel, withDaemon, type Daemon, type Io } from '../daemon-cl
 const KNOWN_TOOLS = BUILTIN_PROVIDERS.map(provider => provider.tool);
 
 /**
- * `vonvon provider models <codex|claude|antigravity|opencode>` (cli-7-environment 4.3): every model the Provider reports, as the web page's
+ * `vonvon provider models <codex|claude|antigravity|opencode|dsh>` (cli-7-environment 4.3): every model the Provider reports, as the web page's
  * Provider list shows them. `settings models` is what one bot's picker offers for one use.
  */
 export async function runProviderModels(name: string, io: Io, daemon: Daemon = withDaemon, refresh = false): Promise<void> {

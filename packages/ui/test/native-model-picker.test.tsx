@@ -37,6 +37,7 @@ const catalogs: Partial<Record<string, ModelCatalog>> = {
   'claude-agent': catalog('claude-agent', [model('haiku'), model('sonnet', 'high')]),
   'antigravity-acp': catalog('antigravity-acp', [model('gemini-4-neon', 'high', false, ['low', 'medium', 'high', 'xhigh'])]),
   'opencode-acp': catalog('opencode-acp', [model('deepseek/deepseek-chat', 'low', false, [])]),
+  'dsh-acp': catalog('dsh-acp', [model('deepseek/deepseek-reasoner', 'high', false, ['low', 'medium', 'high'])]),
 };
 const changed = vi.fn();
 const retry = vi.fn();
@@ -67,6 +68,9 @@ it('selects provider and model across Codex, Claude, Antigravity and OpenCode us
   expect(changed).toHaveBeenLastCalledWith({backend: 'claude-agent', selection: {kind: 'explicit', model: 'sonnet', effort: 'high'}});
   picker().props.onSelect(option('antigravity-acp', 'gemini-4-neon'));
   expect(changed).toHaveBeenLastCalledWith({backend: 'antigravity-acp', selection: {kind: 'explicit', model: 'gemini-4-neon', effort: 'high'}});
+  picker().props.onSelect(option('dsh-acp', 'deepseek/deepseek-reasoner'));
+  expect(changed).toHaveBeenLastCalledWith({backend: 'dsh-acp', selection: {kind: 'explicit', model: 'deepseek/deepseek-reasoner', effort: 'high'}});
+  expect(picker().props.providers.find((p: {id: string; groupByVendor?: boolean}) => p.id === 'dsh-acp')?.groupByVendor).toBe(true);
   picker().props.onSelect(option('opencode-acp', 'deepseek/deepseek-chat'));
   expect(changed).toHaveBeenLastCalledWith({backend: 'opencode-acp', selection: {kind: 'explicit', model: 'deepseek/deepseek-chat', effort: 'low'}});
   // Model without supportedEfforts hides the effort slider.
@@ -138,4 +142,31 @@ it('limits options to requested providerIds when supplied', () => {
   expect(option('codex-appserver', 'gpt-6.1-sol')).toBeUndefined();
   expect(option('antigravity-acp', 'gemini-4-neon')).toBeUndefined();
   expect(option('claude-agent', 'haiku')).toBeDefined();
+});
+
+it('groups opaque DSH JSON-tuple models under a single OpenRouter vendor sub-group and preserves exact model IDs', () => {
+  props.providerIds = ['dsh-acp'];
+  props.value = {backend: 'dsh-acp', selection: {kind: 'explicit', model: '["deepseek","deepseek-reasoner"]', effort: 'high'}};
+  props.catalogs = {
+    'dsh-acp': catalog('dsh-acp', [
+      {...model('["deepseek","deepseek-reasoner"]', 'high', false, ['low', 'medium', 'high']), displayName: 'DeepSeek Reasoner', vendor: 'DeepSeek'},
+      {...model('["openrouter","openai/gpt-5"]', 'low', false, []), displayName: 'GPT-5', vendor: 'OpenRouter'},
+      {...model('["openrouter","anthropic/claude-sonnet-4"]', 'low', false, []), displayName: 'Claude Sonnet 4', vendor: 'OpenRouter'},
+    ]),
+  };
+  const tree = render();
+  const vendorHeaders = tree
+    .filter(node => node.type === 'div' && node.props.className === 'mp-vendor-head')
+    .map(node => content(node));
+  expect(vendorHeaders).toEqual(['DeepSeek', 'OpenRouter']);
+  const openRouterSub = tree.find(node => node.type === 'div' && node.props.className === 'mp-vendor-sub' && content(node).includes('OpenRouter'));
+  expect(openRouterSub).toBeDefined();
+  expect(content(openRouterSub)).toContain('GPT-5');
+  expect(content(openRouterSub)).toContain('Claude Sonnet 4');
+
+  picker().props.onSelect(option('dsh-acp', '["openrouter","openai/gpt-5"]'));
+  expect(changed).toHaveBeenLastCalledWith({
+    backend: 'dsh-acp',
+    selection: {kind: 'explicit', model: '["openrouter","openai/gpt-5"]', effort: 'low'},
+  });
 });

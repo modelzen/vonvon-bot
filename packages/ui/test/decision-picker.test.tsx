@@ -41,6 +41,7 @@ const catalogs: DecisionCatalogs = {
   'claude-agent': {kind: 'providerModels', backend: 'claude-agent', state: 'ready', models: [model('haiku', ['low', 'high']), model('sonnet', ['low', 'high'])]},
   'antigravity-acp': {kind: 'providerModels', backend: 'antigravity-acp', state: 'ready', models: [model('gemini-3-flash', ['low', 'medium', 'high']), model('gemini-4-neon', ['low', 'medium', 'high', 'xhigh']), model('gemini-fast-fixed', [])]},
   'opencode-acp': {kind: 'providerModels', backend: 'opencode-acp', state: 'ready', models: [model('deepseek/deepseek-chat', [])]},
+  'dsh-acp': {kind: 'providerModels', backend: 'dsh-acp', state: 'ready', models: [model('deepseek/deepseek-reasoner', ['low', 'medium', 'high'])]},
 };
 const jevModels = [{id: 'jev-latest', displayName: 'Jev'}];
 const changed = vi.fn();
@@ -74,7 +75,9 @@ it('shows only visible catalog models across tool-less judge providers (Codex, C
   const models = decisionPickerModels({catalogs, jevModels});
   expect(models.map(entry => entry.model)).not.toContain('hidden-model');
   expect(models.map(entry => entry.provider)).not.toContain('opencode-acp');
+  expect(models.map(entry => entry.provider)).not.toContain('dsh-acp');
   expect(option('opencode-acp', 'deepseek/deepseek-chat')).toBeUndefined();
+  expect(option('dsh-acp', 'deepseek/deepseek-reasoner')).toBeUndefined();
   expect(models.filter(entry => entry.recommended).map(entry => [entry.provider, entry.model])).toEqual([
     ['codex-appserver', 'gpt-6-luna'],
     ['claude-agent', 'haiku'],

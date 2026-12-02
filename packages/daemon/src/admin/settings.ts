@@ -167,14 +167,15 @@ function selection(model?: string, effort?: ReasoningEffort, custom?: boolean): 
 function applySelection(target: {
   model?: string;
   effort?: ReasoningEffort;
-}, value: T.ModelSelection): void {
+}, value: T.ModelSelection, effortless = false): void {
   if (value.kind === 'default') {
     delete target.model;
     delete target.effort;
   }
   else {
     target.model = value.model;
-    target.effort = value.effort;
+    if (effortless) delete target.effort;
+    else target.effort = value.effort;
   }
 }
 function agentData(cfg: AppConfig): T.AgentSections {
@@ -430,11 +431,11 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
    * checked against the catalog, only by parseModelId (and stored trimmed), and its
    * effort only against the backend protocol; `allowCustom` is off where hand-typed
    * ids are not offered (comments). */
-  async function validateSelection(backend: string, value: T.ModelSelection, allowCustom = false): Promise<T.ModelSelection> {
+  async function validateSelection(backend: string, value: T.ModelSelection, allowCustom = false): Promise<{ selection: T.ModelSelection; effortless: boolean; catalog?: ModelInfo[] }> {
     if (!backendIds().includes(backend))
       throw new SettingsInputError('未知后端');
     if (value.kind === 'default')
-      return value;
+      return { selection: value, effortless: false };
     if (value.custom) {
       if (!allowCustom)
         throw new SettingsInputError('这里不能手填模型 ID');
@@ -443,7 +444,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
         throw new SettingsInputError(parsed.message);
       if (backend === 'claude-agent' && !getSessionTitleEfforts(backend).includes(value.effort))
         throw new SettingsInputError('当前后端不支持这个推理强度');
-      return { ...value, model: parsed.id };
+      return { selection: { ...value, model: parsed.id }, effortless: false };
     }
     const catalog = await models({
       botId,
@@ -451,9 +452,14 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
       purpose: 'project'
     });
     const model = catalog.models.find(item => item.id === value.model);
-    if (!model || model.hidden || !model.supportedEfforts.includes(value.effort))
+    if (!model || model.hidden || (model.supportedEfforts.length > 0 && !model.supportedEfforts.includes(value.effort)))
       throw new SettingsInputError('模型或推理强度不在当前后端支持列表中，请刷新模型列表');
-    return value;
+    const effortless = model.supportedEfforts.length === 0;
+    return {
+      selection: effortless ? { ...value, effort: model.defaultEffort } : value,
+      effortless,
+      catalog: catalog.models,
+    };
   }
   async function validateSpeed(tier: T.SpeedSetting['tier'], backend: string, modelId?: string, custom = false, cwd?: string, group?: Project): Promise<void> {
     if (backend !== 'codex-appserver') throw new SettingsInputError('速度档位仅支持 Codex');
@@ -920,13 +926,13 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
             case 'comments': {
               const backend = e.patch.backend ?? resolveCommentsExecution(p).backend;
               const choice = e.patch.selection ?? selection(p.comments?.model, p.comments?.effort);
-              await validateSelection(backend, choice);
+              const validated = await validateSelection(backend, choice);
               // An inherited backend stays inherited: only a chosen one is written (s36d2).
               p.comments = {
                 ...p.comments,
                 ...(e.patch.backend !== undefined ? { backend } : {})
               };
-              applySelection(p.comments, choice);
+              applySelection(p.comments, validated.selection, validated.effortless);
               break;
             }
             case 'titles': {
@@ -1138,8 +1144,8 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
             case 'model': {
               if (!e.patch.selection)
                 throw new SettingsInputError('缺少模型选择');
-              const chosen = await validateSelection(groupBackendId(p), e.patch.selection, true);
-              if (p.modelAccess && (chosen.kind === 'default' || !projectModelAllowed(p, groupBackendId(p), chosen.model, chosen.effort, peekModels(groupBackendId(p))))) throw new SettingsInputError('请从本群允许的模型与 Effort 中选择');
+              const { selection: chosen, effortless, catalog } = await validateSelection(groupBackendId(p), e.patch.selection, true);
+              if (p.modelAccess && (chosen.kind === 'default' || !projectModelAllowed(p, groupBackendId(p), chosen.model, effortless ? undefined : chosen.effort, peekModels(groupBackendId(p)) ?? catalog))) throw new SettingsInputError('请从本群允许的模型与 Effort 中选择');
               if (chosen.kind === 'default') {
                 delete p.defaultModel;
                 delete p.defaultEffort;
@@ -1147,11 +1153,13 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
               }
               else {
                 p.defaultModel = chosen.model;
-                p.defaultEffort = chosen.effort;
+                if (effortless) delete p.defaultEffort;
+                else p.defaultEffort = chosen.effort;
                 p.defaultModelCustom = chosen.custom === true;
                 if (p.modelAccess) {
                   p.modelAccess.defaultModel = chosen.model;
-                  p.modelAccess.defaultEffort = chosen.effort;
+                  if (effortless) delete p.modelAccess.defaultEffort;
+                  else p.modelAccess.defaultEffort = chosen.effort;
                 }
               }
               break;
@@ -1202,10 +1210,10 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
           }
           if (!e.patch.selection)
             throw new SettingsInputError('缺少模型选择');
-          const chosen = await validateSelection(s.backend, e.patch.selection, true);
+          const { selection: chosen, effortless, catalog } = await validateSelection(s.backend, e.patch.selection, true);
           const group = await readChatProject(s.chatId);
-          if (group?.modelAccess && (chosen.kind === 'default' || !projectModelAllowed(group, s.backend, chosen.model, chosen.effort, peekModels(s.backend)))) throw new SettingsInputError('请从本群允许的模型与 Effort 中选择');
-          applySelection(s, chosen);
+          if (group?.modelAccess && (chosen.kind === 'default' || !projectModelAllowed(group, s.backend, chosen.model, effortless ? undefined : chosen.effort, peekModels(s.backend) ?? catalog))) throw new SettingsInputError('请从本群允许的模型与 Effort 中选择');
+          applySelection(s, chosen, effortless);
           if (chosen.kind === 'default')
             delete s.modelCustom;
           else

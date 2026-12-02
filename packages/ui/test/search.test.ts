@@ -174,6 +174,7 @@ test('Provider searches open Provider details while Feishu CLI stays in tools', 
   for (const [query, section, reveal, page] of [
     ['安装位置 Codex', 'Codex', 'codex', 'providers'],
     ['安装位置 Claude', 'Claude', 'claude', 'providers'],
+    ['安装位置 DeepSeek Harness', 'DeepSeek Harness', 'dsh', 'providers'],
     ['安装位置 飞书 CLI', '飞书 CLI', 'lark-tool', 'environment'],
   ]) {
     const result = findEntries(entries, query!)[0];

@@ -7,12 +7,14 @@ export const providerNames: Record<SetupProvider, string> = {
   claude: 'Claude',
   antigravity: 'Antigravity',
   opencode: 'OpenCode',
+  dsh: 'DeepSeek Harness',
 };
 export const providerVendors: Record<SetupProvider, string> = {
   codex: 'OpenAI',
   claude: 'Anthropic',
   antigravity: 'Google',
   opencode: 'OpenCode',
+  dsh: 'DeepSeek',
 };
 export const providerBackends: Record<SetupProvider, string> = Object.fromEntries(
   BUILTIN_PROVIDERS.map(provider => [provider.tool, provider.backendId]),
@@ -22,7 +24,7 @@ export const providerIcons: Partial<Record<SetupProvider, string>> = {
   claude: './agent-icons/claude-code.svg',
 };
 export const isAcpTool = (provider: SetupProvider): boolean =>
-  provider === 'antigravity' || provider === 'opencode';
+  BUILTIN_PROVIDERS.some(item => item.tool === provider && item.access === 'acp');
 export const providerInstalled = (tool?: ToolState) => tool?.installation === 'installed' && tool.compatibility?.status !== 'tooOld';
 export const providerAuthenticated = (tool?: ToolState) => tool?.authentication === 'signedIn' || tool?.authentication === 'notRequired';
 /** A Provider may be offered for actual group work only when both checks pass. */

@@ -9,7 +9,8 @@ export function ProviderIcon({provider, size = 18, className = ''}: {provider: s
     : provider === 'claude' ? 'claude-agent'
       : provider === 'antigravity' ? 'antigravity-acp'
         : provider === 'opencode' ? 'opencode-acp'
-          : provider;
+          : provider === 'dsh' ? 'dsh-acp'
+            : provider;
 
   if (key === 'codex-appserver') {
     return <img className={`provider-brand-img ${className}`.trim()} src="./agent-icons/codex-light.png" width={size} height={size} alt=""/>;
@@ -37,6 +38,15 @@ export function ProviderIcon({provider, size = 18, className = ''}: {provider: s
       <svg className={`provider-brand-svg ${className}`.trim()} width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <rect x="4.5" y="3.5" width="15" height="17" rx="2.5" stroke="currentColor" strokeWidth="2.4"/>
         <rect x="9" y="8" width="6" height="8" rx="1" fill="currentColor" opacity="0.22"/>
+      </svg>
+    );
+  }
+  if (key === 'dsh-acp') {
+    return (
+      <svg className={`provider-brand-svg ${className}`.trim()} width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="9.2" fill="#4D6BFE" opacity="0.14"/>
+        <path d="M5.5 13.4c1.7-3.4 5.1-5.4 8.7-4.8 2.1.3 3.5 1.7 4.3 3.4-1.5 2.7-4.3 4.5-7.6 4.5-2.1 0-4-.9-5.4-3.1Z" stroke="#4D6BFE" strokeWidth="2.1" strokeLinejoin="round"/>
+        <circle cx="14.2" cy="11.6" r="1.2" fill="#4D6BFE"/>
       </svg>
     );
   }
@@ -78,7 +88,7 @@ const VENDOR_COLORS: Readonly<Record<string, string>> = {
 
 /** Small vendor dot/mark shown beside models inside the Magpie-style picker list. */
 export function VendorMark({vendor, fallbackProvider, size = 15}: {vendor?: string; fallbackProvider: string; size?: number}) {
-  if (!vendor || vendor === 'OpenAI' && fallbackProvider === 'codex-appserver' || vendor === 'Anthropic' && fallbackProvider === 'claude-agent') {
+  if (!vendor || vendor === 'OpenAI' && fallbackProvider === 'codex-appserver' || vendor === 'Anthropic' && fallbackProvider === 'claude-agent' || vendor === 'DeepSeek' && fallbackProvider === 'dsh-acp') {
     return <ProviderIcon provider={fallbackProvider} size={size}/>;
   }
   const color = VENDOR_COLORS[vendor];

@@ -5,7 +5,7 @@ import type {CollaborationView, Page} from './collaboration-model';
 
 export type Selection = {kind: 'overview'} | {kind: 'agent'; id: AgentId} | {kind: 'group'; id: GroupId} | {kind: 'project'; id: ProjectId} | {kind: 'membership'; id: MembershipId};
 export type DetailPane = {kind: 'overview'} | {kind: 'agent-settings'} | {kind: 'membership-settings'};
-export type SearchReveal = 'machine-advanced' | 'codex' | 'claude' | 'antigravity' | 'opencode' | 'codex-tool' | 'claude-tool' | 'lark-tool' | 'profile-manager' | 'profile-add' | 'profile-create' | 'agent-profile' | 'group-history' | 'dm-response';
+export type SearchReveal = 'machine-advanced' | 'codex' | 'claude' | 'antigravity' | 'opencode' | 'dsh' | 'codex-tool' | 'claude-tool' | 'lark-tool' | 'profile-manager' | 'profile-add' | 'profile-create' | 'agent-profile' | 'group-history' | 'dm-response';
 export type Destination = {page: Page; view?: CollaborationView; selection?: Selection; detail?: DetailPane; section?: string; field?: string; reveal?: SearchReveal; guide?: string};
 export type SearchEntry = {id: string; title: string; context: string; aliases: readonly string[]; destination: Destination; kind: 'page' | 'setting' | 'action' | 'item'};
 export const settingAnchor = (title: string) => `setting-${encodeURIComponent(title)}`;
@@ -77,7 +77,13 @@ const globalGroups: readonly {page: Page; section: string; fields: readonly Targ
   {page: 'application', section: '运行后备', fields: [item('未绑定工作目录时的运行后备')]},
   // The section is the page's own name: 本机环境 would be wrong while a remote device is shown (owner 2026-11-02).
   {page: 'environment', section: '工具与连接', fields: [item('重新检测', ['本机环境'])]},
-  ...(['Codex', 'Claude', 'Antigravity', 'OpenCode'] as const).map(section => ({page: 'providers' as const, section, fields: ['安装', '更新', '配置', '检查配置', '安装来源', '安装位置', '当前版本', '可执行文件路径', ...(section === 'Codex' ? ['安装托管副本', '重新安装最新版', '停用托管副本', '托管版本', '最新版本', '授权状态', '后端状态', '后端版本'] : section === 'Claude' ? ['安装托管副本', '重新安装最新版', '停用托管副本', '托管版本', '最新版本', '授权状态', 'Claude Agent SDK', '安装后端', '检查后端版本', '更新后端', '卸载后端'] : ['ACP', '刷新模型'])].map(title => item(`${title} ${section}`, [title, ...(formerly[title] ? [formerly[title]] : [])], {field: '', reveal: section.toLowerCase() as SearchReveal, guide: '在 Provider 详情查看状态和可用操作。'}))})),
+  ...([
+    {section: 'Codex', reveal: 'codex' as const, extraAliases: [] as readonly string[]},
+    {section: 'Claude', reveal: 'claude' as const, extraAliases: [] as readonly string[]},
+    {section: 'Antigravity', reveal: 'antigravity' as const, extraAliases: ['agy'] as readonly string[]},
+    {section: 'OpenCode', reveal: 'opencode' as const, extraAliases: [] as readonly string[]},
+    {section: 'DeepSeek Harness', reveal: 'dsh' as const, extraAliases: ['dsh', 'DSH', 'DeepSeek'] as readonly string[]},
+  ]).map(({section, reveal, extraAliases}) => ({page: 'providers' as const, section, fields: ['安装', '更新', '配置', '检查配置', '安装来源', '安装位置', '当前版本', '可执行文件路径', ...(section === 'Codex' ? ['安装托管副本', '重新安装最新版', '停用托管副本', '托管版本', '最新版本', '授权状态', '后端状态', '后端版本'] : section === 'Claude' ? ['安装托管副本', '重新安装最新版', '停用托管副本', '托管版本', '最新版本', '授权状态', 'Claude Agent SDK', '安装后端', '检查后端版本', '更新后端', '卸载后端'] : ['ACP', '刷新模型'])].map(title => item(`${title} ${section}`, [title, ...extraAliases, ...(formerly[title] ? [formerly[title]] : [])], {field: '', reveal, guide: '在 Provider 详情查看状态和可用操作。'}))})),
   {page: 'environment', section: toolNames['lark-cli'], fields: ['安装', '更新', '登录', '检查授权', '重新登录', '安装托管副本', '重新安装最新版', '停用托管副本', '安装来源', '安装位置', '当前版本', '托管版本', '最新版本', '授权状态', '当前账号配置'].map(title => item(`${title} 飞书 CLI`, [title, ...(formerly[title] ? [formerly[title]] : [])], {field: title, reveal: 'lark-tool', guide: ['安装来源', '安装位置', '当前版本', '托管版本', '最新版本', '授权状态', '当前账号配置'].includes(title) ? undefined : '此操作是否可用取决于飞书 CLI 的安装与授权状态。'}))},
   {page: 'environment', section: 'MCP', fields: [item('MCP', ['MCP 连接', '连接器'], {field: ''}), item('添加 MCP', [], {field: '添加'}), item('MCP 授权', [], {field: '', guide: '选择连接的「授权」，在终端完成。'}), item('移除 MCP', [], {field: '', guide: '选择连接的「移除」。'})]},
   {page: 'environment', section: '飞书 CLI 账号配置', fields: [item('管理飞书 CLI', ['管理账号配置', '切换账号配置', 'Profile'], {reveal: 'profile-manager'}), item('添加已有应用', ['添加账号配置', '添加 Profile'], {reveal: 'profile-add'}), item('创建新应用', ['创建账号配置', '创建 Profile'], {reveal: 'profile-create'}), ...['账号配置名称', 'App ID', 'App Secret', '平台', '添加后设为当前'].map(title => item(title, ['飞书应用'], {reveal: 'profile-add'})), item('设为当前', ['切换账号配置', '切换飞书 Profile'], {reveal: 'profile-manager'})]},
@@ -106,7 +112,7 @@ export function searchEntries(snapshot: DesktopSnapshot, capabilities: {external
     {id: 'groups', title: '群组', aliases: ['飞书群', '群聊', '已连接飞书群', '群设置'], page: 'collaboration', view: 'groups'},
     {id: 'projects', title: '项目管理', aliases: ['项目', '共享项目'], page: 'collaboration', view: 'projects'},
     {id: 'usage', title: '用量', aliases: ['Codex 用量', '账号', '套餐', '限额', '活动', '热力图', '判断次数', '智能模式'], page: 'usage'},
-    {id: 'providers', title: 'Provider', aliases: ['Codex', 'Claude', 'Antigravity', 'OpenCode', 'ACP', '模型来源', '安装', '登录', '授权'], page: 'providers'},
+    {id: 'providers', title: 'Provider', aliases: ['Codex', 'Claude', 'Antigravity', 'OpenCode', 'DeepSeek Harness', 'DSH', 'dsh', 'ACP', '模型来源', '安装', '登录', '授权'], page: 'providers'},
     {id: 'environment', title: '工具', aliases: ['工具与连接', '本机环境', '飞书 CLI', 'MCP'], page: 'environment'},
     {id: 'application', title: '应用与启动', aliases: ['版本', '更新', '后台服务'], page: 'application'},
     {id: 'secrets', title: '决策模型', aliases: ['key', 'API key', 'TypeSafe', 'OpenRouter', 'Vercel', '自定义接口', 'Jev', 'System One', '密钥'], page: 'secrets'},

@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { FULL_ACCESS_WARNING, editSchema } from '@vonvon/protocol';
 import { AcpAgentBackend } from '../src/agent/acp/backend';
 import { closeAllAcpJudgeProcesses, runAcpJudge } from '../src/agent/acp/judge-process';
-import { ANTIGRAVITY_ACP_SPEC, OPENCODE_ACP_SPEC } from '../src/agent/acp/presets';
+import { ANTIGRAVITY_ACP_SPEC, DSH_ACP_SPEC, OPENCODE_ACP_SPEC } from '../src/agent/acp/presets';
 import type { AcpProviderSpec } from '../src/agent/acp/types';
 import { JudgeCallError, type AgentBackend, type ModelInfo } from '../src/agent/types';
 import { createHostSettings } from '../src/admin/host-settings';
@@ -354,26 +354,31 @@ describe('ACP provider-side verifiable tool-less Judge & Title isolation', () =>
     await mkdir(userRepoDir, { recursive: true });
     const mockBin = await writeMockAcpBinary(scratchRoot, 'mock-agy-leak', STANDARD_JUDGE_MOCK);
 
-    // OpenCode intentionally has no `toollessPolicy` and must fail closed without spawning a process.
-    expect(OPENCODE_ACP_SPEC.toollessPolicy).toBeUndefined();
-    const opencodeBackend = new AcpAgentBackend(OPENCODE_ACP_SPEC, {
-      resolveBinary: () => ({ executable: mockBin, source: 'explicit', candidates: [mockBin] }),
-    });
-    expect(opencodeBackend.judge).toBeUndefined();
-    expect(opencodeBackend.generateSessionTitle).toBeUndefined();
-    const resolveCalled = vi.fn(() => mockBin);
-    await expect(runAcpJudge(
-      OPENCODE_ACP_SPEC,
-      {
-        cwd: userRepoDir,
-        model: 'openai/gpt-5',
-        system: 'judge system',
-        input: 'hello',
-        signal: new AbortController().signal,
-      },
-      resolveCalled,
-    )).rejects.toMatchObject({ kind: 'unavailable', message: 'OpenCode 暂不支持可验证的无工具隔离模式' });
-    expect(resolveCalled).not.toHaveBeenCalled();
+    // OpenCode & DeepSeek Harness intentionally have no `toollessPolicy` and must fail closed without spawning.
+    for (const [spec, expectedName] of [
+      [OPENCODE_ACP_SPEC, 'OpenCode'],
+      [DSH_ACP_SPEC, 'DeepSeek Harness'],
+    ] as const) {
+      expect(spec.toollessPolicy).toBeUndefined();
+      const chatOnlyBackend = new AcpAgentBackend(spec, {
+        resolveBinary: () => ({ executable: mockBin, source: 'explicit', candidates: [mockBin] }),
+      });
+      expect(chatOnlyBackend.judge).toBeUndefined();
+      expect(chatOnlyBackend.generateSessionTitle).toBeUndefined();
+      const resolveCalled = vi.fn(() => mockBin);
+      await expect(runAcpJudge(
+        spec,
+        {
+          cwd: userRepoDir,
+          model: 'deepseek/deepseek-reasoner',
+          system: 'judge system',
+          input: 'hello',
+          signal: new AbortController().signal,
+        },
+        resolveCalled,
+      )).rejects.toMatchObject({ kind: 'unavailable', message: `${expectedName} 暂不支持可验证的无工具隔离模式` });
+      expect(resolveCalled).not.toHaveBeenCalled();
+    }
 
     // Raw stderr / host path must NEVER leak into JudgeCallError.message
     const leakSpec: AcpProviderSpec = {
@@ -608,6 +613,7 @@ describe('Atomic ACP permission upgrade, Bot ACP titles, and Host default ACP ju
       'claude-agent': fakeBackend('claude-agent', 'Claude', ['qa', 'write', 'full'], [model('haiku', ['low', 'high'])]),
       'antigravity-acp': fakeBackend('antigravity-acp', 'Antigravity', ['full'], [model('gemini-4-neon', ['low', 'medium', 'high'])]),
       'opencode-acp': fakeBackend('opencode-acp', 'OpenCode', ['full'], [model('openai/gpt-5', ['low', 'high'])]),
+      'dsh-acp': fakeBackend('dsh-acp', 'DeepSeek Harness', ['full'], [model('deepseek/deepseek-reasoner', ['low', 'medium', 'high'])]),
     };
   });
 
@@ -616,6 +622,8 @@ describe('Atomic ACP permission upgrade, Bot ACP titles, and Host default ACP ju
     ['write', 'antigravity-acp', 'gemini-4-neon'],
     ['qa', 'opencode-acp', 'openai/gpt-5'],
     ['write', 'opencode-acp', 'openai/gpt-5'],
+    ['qa', 'dsh-acp', 'deepseek/deepseek-reasoner'],
+    ['write', 'dsh-acp', 'deepseek/deepseek-reasoner'],
   ] as const)(
     'requires confirmFullAccess when switching a %s group to %s, atomically upgrades to full when confirmed, and allows ACP startThread',
     async (initialMode, targetBackend, targetModel) => {
@@ -762,21 +770,26 @@ describe('Atomic ACP permission upgrade, Bot ACP titles, and Host default ACP ju
       effort: 'low',
     });
 
-    // OpenCode (no verifiable zero-tool isolation) must be rejected as a Bot title backend
-    const rejectedTitle = await o.save({
-      scope: agentScope,
-      section: 'titles',
-      revision: afterView.sections.titles.revision,
-      patch: {
-        policy: {
-          enabled: true,
-          backend: 'opencode-acp',
-          model: 'openai/gpt-5',
-          effort: 'low',
+    // OpenCode & DeepSeek Harness (no verifiable zero-tool isolation) must be rejected as Bot title backends
+    for (const [rejectedBackend, rejectedModel] of [
+      ['opencode-acp', 'openai/gpt-5'],
+      ['dsh-acp', 'deepseek/deepseek-reasoner'],
+    ] as const) {
+      const rejectedTitle = await o.save({
+        scope: agentScope,
+        section: 'titles',
+        revision: afterView.sections.titles.revision,
+        patch: {
+          policy: {
+            enabled: true,
+            backend: rejectedBackend,
+            model: rejectedModel,
+            effort: 'low',
+          },
         },
-      },
-    });
-    expect(rejectedTitle.kind).toBe('rejected');
+      });
+      expect(rejectedTitle.kind).toBe('rejected');
+    }
   });
 
   it('validates host default ACP judge model requirement and supports snapshotDefaultJudge + freezeGroupJudgeReferences', async () => {

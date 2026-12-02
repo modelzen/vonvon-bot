@@ -250,6 +250,14 @@ export class AcpAgentBackend implements AgentBackend {
     return [...this.spec.acpArgs, ...(this.spec.fullAccessArgs ?? [])];
   }
 
+  private sessionEnv(profileEnv?: Record<string, string>): Record<string, string> {
+    return {
+      ...(this.spec.extraEnv ?? {}),
+      ...(this.spec.fullAccessEnv ?? {}),
+      ...(profileEnv ?? {}),
+    };
+  }
+
   /**
    * Seed the shared model cache ONLY from a fresh unmodified `session/new` before any
    * per-session model/effort overrides are applied. Never clobber an already discovered catalog.
@@ -309,7 +317,7 @@ export class AcpAgentBackend implements AgentBackend {
       args: this.launchArgs(),
       cwd: opts.cwd,
       providerName: this.displayName,
-      env: { ...(this.spec.extraEnv ?? {}), ...(opts.profile?.env ?? {}) },
+      env: this.sessionEnv(opts.profile?.env),
       onPermissionRequest: allowOncePermissionOutcome,
     });
     try {
@@ -359,7 +367,7 @@ export class AcpAgentBackend implements AgentBackend {
       args: this.launchArgs(),
       cwd: opts.cwd,
       providerName: this.displayName,
-      env: { ...(this.spec.extraEnv ?? {}), ...(opts.profile?.env ?? {}) },
+      env: this.sessionEnv(opts.profile?.env),
       onPermissionRequest: allowOncePermissionOutcome,
     });
     try {
@@ -457,7 +465,7 @@ export class AcpAgentBackend implements AgentBackend {
       }
       appliedModel = model;
     }
-    const effortSupported = !supportedEfforts || supportedEfforts.length === 0 || supportedEfforts.includes(effort ?? '');
+    const effortSupported = !supportedEfforts || supportedEfforts.includes(effort ?? '');
     if (effort && effectiveConfigIds.thoughtLevel && effortSupported) {
       await client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {
         sessionId,

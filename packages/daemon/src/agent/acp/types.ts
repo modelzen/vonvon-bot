@@ -161,6 +161,8 @@ export interface AcpProviderSpec {
   readonly acpArgs: readonly string[];
   /** Extra args used for full-access interactive sessions (NEVER passed to judge/title helper processes). */
   readonly fullAccessArgs?: readonly string[];
+  /** Extra env vars used ONLY for full-access interactive sessions (NEVER passed to discovery, listThreads, or judge/title helpers). */
+  readonly fullAccessEnv?: Readonly<Record<string, string>>;
   /** Verified provider-side mechanism that prevents tool execution during Judge & Title turns. */
   readonly toollessPolicy?: AcpToollessPolicy;
   readonly versionArgs: readonly string[];

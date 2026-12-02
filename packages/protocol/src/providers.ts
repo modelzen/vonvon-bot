@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-/** Canonical slug for a Provider tool (`codex`, `claude`, `antigravity`, `opencode`, ...). */
-export const BUILTIN_PROVIDER_TOOLS = ["codex", "claude", "antigravity", "opencode"] as const;
+/** Canonical slug for a Provider tool (`codex`, `claude`, `antigravity`, `opencode`, `dsh`, ...). */
+export const BUILTIN_PROVIDER_TOOLS = ["codex", "claude", "antigravity", "opencode", "dsh"] as const;
 export type BuiltinProviderTool = (typeof BUILTIN_PROVIDER_TOOLS)[number];
 
 /** Canonical backend IDs registered in the daemon catalog. */
@@ -10,6 +10,7 @@ export const BUILTIN_BACKEND_IDS = [
   "claude-agent",
   "antigravity-acp",
   "opencode-acp",
+  "dsh-acp",
 ] as const;
 export type BuiltinBackendId = (typeof BUILTIN_BACKEND_IDS)[number];
 
@@ -69,6 +70,16 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderMeta[] = [
     supportsCustomBinaryPath: true,
     installCommand: "brew install opencode（或 npm i -g opencode-ai）",
     authCommand: "opencode auth login",
+  },
+  {
+    tool: "dsh",
+    backendId: "dsh-acp",
+    displayName: "DeepSeek Harness",
+    vendor: "DeepSeek",
+    access: "acp",
+    supportsCustomBinaryPath: true,
+    installCommand: "npm i -g @deepseek-ai/dsh",
+    authCommand: "dsh web",
   },
 ] as const;
 
