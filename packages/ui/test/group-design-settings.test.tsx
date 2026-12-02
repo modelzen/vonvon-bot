@@ -57,15 +57,39 @@ it('keeps the group role editor separate from stored memories', () => {
   expect(role).toContain('aria-label="Bot 其他说明"');
   expect(role.match(/<textarea/g)).toHaveLength(2);
 });
-it('shows discovered skills and no fabricated tool authorization state', () => {
-  const html = render('capabilities');
-  expect(html).toContain('实际技能');
-  expect(html).toContain('aria-label="使用 实际技能"');
+it('shows categorized skill regions including VonVon and no fabricated tool authorization state', () => {
+  const categorized = fixture();
+  categorized.skills = [
+    {name: 'vonvon-schedule', description: '定时任务说明', path: 'vonvon:vonvon-schedule', source: 'builtin', enabled: true, location: '/Users/example/.vonvon-bot/bots/cli_example/capabilities/builtin/group/skills/vonvon-schedule/SKILL.md', content: '# 定时任务'},
+    {name: 'verify', description: '项目技能说明', path: 'claude:verify', source: 'workspace', enabled: true, location: '/Users/example/project/.claude/skills/verify/SKILL.md'},
+    {name: 'agent-reach', description: '全局技能说明', path: 'claude:agent-reach', source: 'user', enabled: true, location: '/Users/example/.claude/skills/agent-reach/SKILL.md'},
+    {name: 'ai-mac-sign:mac-sign', description: '插件技能说明', path: 'claude:ai-mac-sign:mac-sign', source: 'plugin', enabled: true},
+    {name: 'skill-creator', description: '系统技能说明', path: '/Users/example/.codex/skills/.system/skill-creator/SKILL.md', source: 'system', enabled: true},
+  ];
+  const html = render('capabilities', categorized);
+  expect(html).toContain('aria-label="按来源筛选技能"');
+  expect(html).toContain('VonVon');
+  expect(html).toContain('本项目技能');
+  expect(html).toContain('Provider 全局技能');
+  expect(html).toContain('Provider 插件技能');
+  expect(html).toContain('Provider 系统技能');
+  expect(html).not.toContain('VonVon 内置');
+  expect(html).not.toContain('不可删除');
+  expect(html).toContain('aria-label="使用 vonvon-schedule"');
+  expect(html).toContain('aria-label="使用 verify"');
+  expect(html).toContain('aria-label="使用 agent-reach"');
+  expect(html).toContain('aria-label="使用 ai-mac-sign:mac-sign"');
+  expect(html).toContain('aria-label="使用 skill-creator"');
+  expect(html).toContain('5 项 · 5 已启用');
   expect(html).not.toContain('添加技能');
   expect(html).toContain('重新读取');
   expect(html).toContain('工具');
   expect(html).not.toContain('待安装');
   expect(html).not.toContain('待授权');
+  const single = fixture();
+  const singleHtml = render('capabilities', single);
+  expect(singleHtml).toContain('实际技能');
+  expect(singleHtml).not.toContain('aria-label="按来源筛选技能"');
   const empty = fixture(); empty.skills = [];
   expect(render('capabilities', empty)).toContain('尚未发现技能');
   expect(render('capabilities', empty)).not.toContain('实际技能');
@@ -77,16 +101,18 @@ it('orders five group tabs, keeps compact model and permission settings together
   expect(groupDesignTabs.map(([, label]) => label)).toEqual(['模型与权限', '能力', '沟通方式', '记忆', '任务']);
   for (const section of ['任务', '定时任务']) expect(groupTabForSection(section)).toBe('schedule');
   expect(groupDesignTabs.map(([value]) => value)).not.toContain('workspace');
-  for (const section of ['权限', '执行模型', '执行权限', '能挡到什么', '高级设置', '工作目录权限']) expect(groupTabForSection(section)).toBe('model');
+  for (const section of ['权限', '工作区', '工作目录', '更换目录', '执行模型', '执行权限', '能挡到什么', '高级设置', '工作目录权限']) expect(groupTabForSection(section)).toBe('model');
   expect(groupTabForSection()).toBe('model');
   for (const section of ['沟通方式', '回复规则', '聊天方式']) expect(groupTabForSection(section)).toBe('response');
   for (const section of ['记忆', '项目记忆']) expect(groupTabForSection(section)).toBe('memory');
   const html = render('model');
-  expect(html).toContain('模型设置'); expect(html).toContain('执行权限');
+  expect(html).toContain('模型设置'); expect(html).toContain('执行权限'); expect(html).toContain('工作区');
   expect(html).toContain('aria-label="配置可用模型"');
   expect(html).toContain('aria-label="配置可用思考强度"');
   expect(html).not.toContain('<summary>话题模型</summary>');
   expect(html).toContain('修改权限');
+  expect(html).toContain('修改工作区');
+  expect(html).toContain('/one');
   expect(html).not.toContain('role="radiogroup" aria-label="权限"');
   expect(html).not.toContain('<h3>代码仓库</h3>');
   expect(render('permission')).toContain('执行权限');
@@ -115,7 +141,13 @@ it('keeps one primary among peer directories and no primary repository', () => {
   expect(repositories).toContain('/repo-a'); expect(repositories).toContain('/repo-b');
   expect(repositories).not.toContain('gd-primary-label');
   expect(repositories).not.toContain('设为主目录');
+  expect(repositories).not.toContain('添加仓库');
   expect(html).not.toContain('附加目录');
+  const noRepos = renderToStaticMarkup(<ClientProvider client={client}><DirectoryPickerProvider>
+    <WorkspaceFields value={{primary: '/one', directories: ['/one', '/two'], repositories: []}} onChange={() => {}} disabled={false}/>
+  </DirectoryPickerProvider></ClientProvider>);
+  expect(noRepos).not.toContain('<h3>代码仓库</h3>');
+  expect(noRepos).not.toContain('添加仓库');
 });
 it('shows matching model and Effort count triggers without inline option lists', () => {
   const html = renderToStaticMarkup(<ModelAccessChoices value={{backend: catalog.backend, models: ['actual-a', 'actual-b'], efforts: ['low']}} catalog={catalog} disabled={false} onChange={() => {}}/>);

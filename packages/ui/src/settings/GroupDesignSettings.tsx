@@ -1,7 +1,7 @@
 import {useCallback, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
 import {DEFAULT_DM_SMART_RULES_TEXT, smartRulesText} from '@vonvon/protocol';
-import {Blocks, ChevronRight, Folder, GitBranch, Plus, RefreshCw, Search, X} from 'lucide-react';
-import {backendLabel, isKnownJudgeSelection, type Agent, type AgentId, type DecisionModelsView, type JudgeSelectionView, type ModelCatalog, type ProjectSettingsView, type SettingsReply, type ToolState} from '@vonvon/protocol';
+import {Blocks, ChevronDown, ChevronRight, Folder, GitBranch, Plus, RefreshCw, Search, X} from 'lucide-react';
+import {backendLabel, isKnownJudgeSelection, type Agent, type AgentId, type DecisionModelsView, type DesktopSnapshot, type JudgeSelectionView, type Membership, type ModelCatalog, type ProjectId, type ProjectSettingsView, type SettingsReply, type SkillSource, type ToolState} from '@vonvon/protocol';
 import {useActiveDevice, useClient} from '../client-context';
 import {settingAnchor} from '../search';
 import {onDevice, updateServerText, whereName} from '../device-copy';
@@ -25,6 +25,7 @@ import {useDecisionCatalogs} from './useDecisionCatalogs';
 import './group-design-settings.css';
 import {BotAdministrators} from '../management/AdministratorsPanel';
 import {CardDisplayEntry} from './card-display/CardDisplayStudio';
+import {GroupWorkspaceSection} from './GroupWorkspaceSection';
 
 /** 模型与权限 shares one settings view; permission remains a compatible internal section key. */
 export type GroupSettingsTab = 'capabilities' | 'role' | 'model' | 'response' | 'permission';
@@ -39,8 +40,12 @@ type Props = {
   tab: GroupSettingsTab;
   tools?: readonly ToolState[];
   agent?: Agent;
+  member?: Membership;
+  snapshot?: DesktopSnapshot;
   botName?: string;
   groupName?: string;
+  onChanged?: () => Promise<void>;
+  onProject?: (id: ProjectId) => void;
   onOpenTools?: () => void;
   onOpenProviders?: () => void;
   onOpenSecrets?: (provider?: string) => void;
@@ -63,7 +68,7 @@ function providerChoices(providers: Provider[], current: string) {
   return [...providers.map(provider => ({value: provider.id, label: provider.displayName, disabled: false})), ...(!providers.some(provider => provider.id === current) && current ? [{value: current, label: `${backendLabel(current)}（当前不可用）`, disabled: true}] : [])];
 }
 function providerIcon(backend: string) {
-  const path = backend === 'codex-appserver' ? './agent-icons/terminal.png' : backend === 'claude-agent' ? './agent-icons/code.png' : undefined;
+  const path = backend === 'codex-appserver' ? './agent-icons/codex-light.png' : backend === 'claude-agent' ? './agent-icons/claude-code.svg' : undefined;
   return path ? <img src={path} className={backend === 'codex-appserver' ? 'gd-provider-icon--codex' : undefined} alt="" width={16} height={16}/> : <Blocks size={16} aria-hidden="true"/>;
 }
 export function GroupDesignSettings(props: Props) {
@@ -128,7 +133,7 @@ function DmConversation({section, save}: {section: NonNullable<GroupSections['co
   </section></div>;
 }
 
-export function GroupSettingsContent({view, refresh, tab, tools, onOpenTools, onOpenProviders, onOpenSecrets, responseHeader, dm, agent, botName, groupName}: Omit<Props, 'scope'> & {view: ProjectSettingsView; refresh: () => Promise<void>}) {
+export function GroupSettingsContent({view, refresh, tab, tools, member, snapshot, onChanged, onProject, onOpenTools, onOpenProviders, onOpenSecrets, responseHeader, dm, agent, botName, groupName}: Omit<Props, 'scope'> & {view: ProjectSettingsView; refresh: () => Promise<void>}) {
   const client = useClient();
   const where = useActiveDevice();
   const discovery = useProviderDiscovery(tools);
@@ -149,7 +154,7 @@ export function GroupSettingsContent({view, refresh, tab, tools, onOpenTools, on
     return reply;
   }
   const relevant: (Section<unknown> | undefined)[] = tab === 'capabilities' ? [sections.skills, ...(dm ? [] : [sections.presentation])]
-    : tab === 'role' ? [sections.role] : tab === 'model' ? [sections.modelAccess, ...(dm ? [] : [sections.permission])]
+    : tab === 'role' ? [sections.role] : tab === 'model' ? [sections.modelAccess, ...(dm ? [] : [sections.permission, sections.workspace])]
     : tab === 'permission' ? [sections.permission]
     : dm ? [sections.conversation, ...(view.identity.kind === 'smart' ? [sections.smartRules, sections.judge] : [])]
     : [...(view.identity.kind !== 'smart' ? [sections.response] : []), ...(view.identity.backend !== 'claude-agent' ? [sections.run] : []), sections.permission, sections.presentation, ...(view.identity.kind === 'smart' ? [sections.judge, sections.smartRules] : [])];
@@ -186,6 +191,7 @@ export function GroupSettingsContent({view, refresh, tab, tools, onOpenTools, on
           onOpenProviders={onOpenProviders} dm={dm} permissionName={dm ? undefined : sections.permission.stored.options.tiers.find(tier => tier.tier === sections.permission.stored.mode)?.name} savedBackend={view.identity.backend}/>}
         validate={value => providers.some(provider => provider.id === value.backend) ? modelAccessProblem(value, modelCatalog.current) : `这个 Provider 现在不可用，先${onDevice(where, '安装')}并配置好。`}/> : <MissingSection/>)}
       {(tab === 'model' || tab === 'permission') && (dm ? <DmFixedSettings view={view}/> : <ProjectPanel view={view} refresh={refresh} partition="permission" independent/>)}
+      {tab === 'model' && !dm && <GroupWorkspaceSection key={`${view.scope.botId}:${view.scope.projectName}`} view={view} member={member} snapshot={snapshot} onRefresh={refresh} onChanged={onChanged} onProject={onProject}/>}
       {tab === 'response' && <>
         <section className="gd-conversation-section" aria-label="聊天方式">
         {typeof responseHeader === 'function' ? responseHeader(!dm && view.identity.kind !== 'smart' ? <div className="group-no-mention"><ProjectPanel view={view} refresh={refresh} partition="response" independent hideJudge/></div> : null) : responseHeader}
@@ -282,43 +288,93 @@ export function WorkspaceFields({value, onChange, disabled}: {value: Workspace; 
       if (choices?.length) onChange({...value, [field]: [...new Set([...value[field], ...choices.map(choice => choice.displayPath)])]});
     } catch (failure) {setError(failText(failure));} finally {setPicking(false);}
   }
+  const fields: readonly ('directories' | 'repositories')[] = value.repositories.length > 0 ? ['directories', 'repositories'] : ['directories'];
   return <>
-    {(['directories', 'repositories'] as const).map(field => <div className="gd-workspace-section" key={field}>
-      <div className="gd-section-heading"><h3>{field === 'directories' ? '目录' : '代码仓库'}</h3><button type="button" className="gd-text-action" disabled={disabled || picking} onClick={() => void add(field)}><Plus size={13}/>{field === 'directories' ? '添加目录' : '添加仓库'}</button></div>
+    {fields.map(field => <div className="gd-workspace-section" key={field}>
+      <div className="gd-section-heading"><h3>{field === 'directories' ? '目录' : '代码仓库'}</h3>{field === 'directories' && <button type="button" className="gd-text-action" disabled={disabled || picking} onClick={() => void add(field)}><Plus size={13}/>添加目录</button>}</div>
       <ul className="gd-directory-list">{value[field].map(path => <li className="gd-directory-row" key={path}>
         {field === 'directories' ? <Folder size={17}/> : <GitBranch size={17}/>}<span className="gd-directory-copy"><strong>{pathName(path)}</strong><small title={path}>{path}</small></span>
         <div className="gd-directory-actions">{field === 'directories' && (value.primary === path ? <span className="gd-primary-label">主目录</span> : <button className="gd-text-action" type="button" disabled={disabled || picking} onClick={() => onChange({...value, primary: path})}>设为主目录</button>)}
           <button type="button" className="gd-icon-action" disabled={disabled || picking || field === 'directories' && value.primary === path} aria-label={`移除${pathName(path)}`} title={field === 'directories' && value.primary === path ? '请先选择其他主目录' : where.isRemote ? `移除引用，保留${whereName(where)}上的文件` : '移除引用，保留本机文件'} onClick={() => onChange({...value, [field]: value[field].filter(item => item !== path)})}><X size={14}/></button>
         </div>
       </li>)}</ul>
-      {!value[field].length && <p className="gd-note">{field === 'directories' ? '尚未添加目录' : '尚未添加代码仓库'}</p>}
+      {!value[field].length && <p className="gd-note">尚未添加目录</p>}
     </div>)}
     {error && <p className="gd-empty gd-warning" role="alert">{error}</p>}
   </>;
 }
+
+const SKILL_REGION_ORDER: readonly SkillSource[] = ['builtin', 'workspace', 'user', 'plugin', 'system', 'provider'];
+const SKILL_REGION_META: Record<SkillSource, {label: string; shortLabel: string}> = {
+  builtin: {label: 'VonVon', shortLabel: 'VonVon'},
+  workspace: {label: '本项目技能', shortLabel: '项目'},
+  user: {label: 'Provider 全局技能', shortLabel: '全局'},
+  plugin: {label: 'Provider 插件技能', shortLabel: '插件'},
+  system: {label: 'Provider 系统技能', shortLabel: '系统'},
+  provider: {label: 'Provider 技能', shortLabel: 'Provider'},
+};
 
 function SkillsList({skills, disabledPaths, disabled, onToggle, refresh}: {
   skills: NonNullable<ProjectSettingsView['skills']>; disabledPaths: string[]; disabled: boolean; onToggle: (path: string, enabled: boolean) => void; refresh: () => Promise<void>;
 }) {
   const [selected, setSelected] = useState<(typeof skills)[number]>();
   const [query, setQuery] = useState('');
+  const [activeRegion, setActiveRegion] = useState<'all' | SkillSource>('all');
+  const [collapsedRegions, setCollapsedRegions] = useState<Partial<Record<SkillSource, boolean>>>({});
+  const isSkillChecked = (skill: (typeof skills)[number]) => skill.source === 'builtin'
+    ? !disabledPaths.includes(skill.path)
+    : skill.enabled && !disabledPaths.includes(skill.path);
+  const isProviderDisabled = (skill: (typeof skills)[number]) => skill.source !== 'builtin' && !skill.enabled && !disabledPaths.includes(skill.path);
   const needle = query.trim().toLocaleLowerCase();
-  const visible = skills.filter(skill => `${skill.name} ${skill.description ?? ''}`.toLocaleLowerCase().includes(needle))
-    .sort((a,b) => ({workspace:0,user:1,provider:2}[a.source] - {workspace:0,user:1,provider:2}[b.source]));
-  const enabledCount = skills.filter(skill => skill.enabled && !disabledPaths.includes(skill.path)).length;
+  const presentRegions = SKILL_REGION_ORDER.filter(region => skills.some(skill => skill.source === region));
+  const selectedRegion = activeRegion !== 'all' && presentRegions.includes(activeRegion) ? activeRegion : 'all';
+  const matched = skills.filter(skill => `${skill.name} ${skill.description ?? ''}`.toLocaleLowerCase().includes(needle));
+  const visibleRegions = (selectedRegion === 'all' ? presentRegions : [selectedRegion])
+    .map(region => ({region, items: matched.filter(skill => skill.source === region)}))
+    .filter(group => group.items.length > 0);
+  const visibleCount = visibleRegions.reduce((total, group) => total + group.items.length, 0);
+  const enabledCount = skills.filter(isSkillChecked).length;
+  const toggleRegion = (region: SkillSource) => setCollapsedRegions(current => ({...current, [region]: !current[region]}));
   return <>
-    <div className="gd-section-heading gd-skill-heading">
-      <label className="gd-skill-search"><Search size={14} aria-hidden="true"/><input type="search" aria-label="搜索技能" placeholder="搜索技能" value={query} onChange={event => setQuery(event.target.value)}/></label>
-      <div className="gd-skill-actions"><span className="gd-skill-count">{needle ? `${visible.length} / ${skills.length} 项` : `${skills.length} 项 · ${enabledCount} 已启用`}</span><IconButton size="sm" variant="ghost" label="重新读取" title="重新读取技能" onClick={() => void refresh()}><RefreshCw size={15} strokeWidth={1.7} aria-hidden="true"/></IconButton></div>
+    <div className="gd-skill-toolbar">
+      <div className="gd-section-heading gd-skill-heading">
+        <label className="gd-skill-search"><Search size={14} aria-hidden="true"/><input type="search" aria-label="搜索技能" placeholder="搜索技能" value={query} onChange={event => setQuery(event.target.value)}/></label>
+        <div className="gd-skill-actions"><span className="gd-skill-count">{needle || selectedRegion !== 'all' ? `${visibleCount} / ${skills.length} 项` : `${skills.length} 项 · ${enabledCount} 已启用`}</span><IconButton size="sm" variant="ghost" label="重新读取" title="重新读取技能" onClick={() => void refresh()}><RefreshCw size={15} strokeWidth={1.7} aria-hidden="true"/></IconButton></div>
+      </div>
+      {presentRegions.length > 1 && <div className="gd-skill-filters" role="group" aria-label="按来源筛选技能">
+        <button type="button" className={`gd-skill-filter${selectedRegion === 'all' ? ' is-active' : ''}`} aria-pressed={selectedRegion === 'all'} onClick={() => setActiveRegion('all')}>全部<span>{matched.length}</span></button>
+        {presentRegions.map(region => {
+          const count = matched.filter(skill => skill.source === region).length;
+          return <button type="button" key={region} className={`gd-skill-filter${selectedRegion === region ? ' is-active' : ''}`} aria-pressed={selectedRegion === region} onClick={() => setActiveRegion(region)}>{SKILL_REGION_META[region].shortLabel}<span>{count}</span></button>;
+        })}
+      </div>}
     </div>
     <div className="gd-skill-list">
-    {visible.length ? visible.map(skill => <div className="gd-skill-row" key={skill.path}>
-      <button type="button" className="gd-skill-detail" onClick={() => setSelected(skill)}><span><strong>{skill.name}</strong>{skill.description && <small>{skill.description}</small>}{!skill.enabled && !disabledPaths.includes(skill.path) && <small>Provider 已停用</small>}</span><ChevronRight size={14}/></button>
-      <Toggle className="settings-row-switch" label={`使用 ${skill.name}`} aria-label={`使用 ${skill.name}`} checked={skill.enabled && !disabledPaths.includes(skill.path)} disabled={disabled || !skill.enabled && !disabledPaths.includes(skill.path)} onChange={event => onToggle(skill.path, event.target.checked)}/>
-    </div>) : <div className="gd-empty" role="status">{skills.length ? <>没有匹配的技能。<button type="button" className="gd-text-action" onClick={() => setQuery('')}>清除搜索</button></> : '工作区中尚未发现技能。'}</div>}
+    {visibleRegions.length ? visibleRegions.map(({region, items}) => {
+      const collapsed = !needle && selectedRegion === 'all' && Boolean(collapsedRegions[region]);
+      const regionEnabled = items.filter(isSkillChecked).length;
+      return <section className="gd-skill-region" key={region} aria-label={SKILL_REGION_META[region].label}>
+        <button type="button" className="gd-skill-region-header" aria-expanded={!collapsed} onClick={() => toggleRegion(region)}>
+          <span className="gd-skill-region-title">
+            <ChevronDown size={14} className={collapsed ? 'is-collapsed' : undefined} aria-hidden="true"/>
+            <strong>{SKILL_REGION_META[region].label}</strong>
+          </span>
+          <span className="gd-skill-region-count">{regionEnabled} / {items.length} 已启用</span>
+        </button>
+        {!collapsed && items.map(skill => <div className="gd-skill-row" key={skill.path}>
+          <button type="button" className="gd-skill-detail" onClick={() => setSelected(skill)}><span><strong>{skill.name}</strong>{skill.description && <small>{skill.description}</small>}{isProviderDisabled(skill) && <small>Provider 已停用</small>}</span><ChevronRight size={14}/></button>
+          <Toggle className="settings-row-switch" label={`使用 ${skill.name}`} aria-label={`使用 ${skill.name}`} checked={isSkillChecked(skill)} disabled={disabled || isProviderDisabled(skill)} onChange={event => onToggle(skill.path, event.target.checked)}/>
+        </div>)}
+      </section>;
+    }) : <div className="gd-empty" role="status">{skills.length ? <>没有匹配的技能。<button type="button" className="gd-text-action" onClick={() => {setQuery(''); setActiveRegion('all');}}>清除筛选</button></> : '工作区中尚未发现技能。'}</div>}
     </div>
     <Dialog open={Boolean(selected)} title={selected?.name ?? '技能'} onClose={() => setSelected(undefined)} footer={<Button onClick={() => setSelected(undefined)}>完成</Button>}>
-      {selected && <dl className="gd-skill-facts"><div><dt>说明</dt><dd>{selected.description || '未提供说明'}</dd></div><div><dt>来源</dt><dd>{{workspace: '本群工作区', user: '用户目录', provider: 'Provider'}[selected.source]}</dd></div><div><dt>位置</dt><dd>{selected.path}</dd></div></dl>}
+      {selected && <dl className="gd-skill-facts">
+        <div><dt>说明</dt><dd>{selected.description || '未提供说明'}</dd></div>
+        <div><dt>来源</dt><dd>{SKILL_REGION_META[selected.source].label}</dd></div>
+        <div><dt>位置</dt><dd className="gd-skill-location">{selected.location ?? selected.path}</dd></div>
+        {selected.content && <div><dt>内容</dt><dd><details className="gd-skill-preview"><summary>查看 SKILL.md</summary><pre className="gd-skill-content">{selected.content}</pre></details></dd></div>}
+      </dl>}
     </Dialog>
   </>;
 }

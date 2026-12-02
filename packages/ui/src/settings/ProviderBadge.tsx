@@ -10,10 +10,10 @@ export function ProviderIcon({provider, size = 18, className = ''}: {provider: s
           : provider;
 
   if (key === 'codex-appserver') {
-    return <img className={`provider-brand-img provider-brand-img--codex ${className}`.trim()} src="./agent-icons/terminal.png" width={size} height={size} alt=""/>;
+    return <img className={`provider-brand-img provider-brand-img--codex ${className}`.trim()} src="./agent-icons/codex-light.png" width={size} height={size} alt=""/>;
   }
   if (key === 'claude-agent') {
-    return <img className={`provider-brand-img ${className}`.trim()} src="./agent-icons/code.png" width={size} height={size} alt=""/>;
+    return <img className={`provider-brand-img ${className}`.trim()} src="./agent-icons/claude-code.svg" width={size} height={size} alt=""/>;
   }
   if (key === 'antigravity-acp') {
     return (

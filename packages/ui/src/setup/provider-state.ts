@@ -18,8 +18,8 @@ export const providerBackends: Record<SetupProvider, string> = Object.fromEntrie
   BUILTIN_PROVIDERS.map(provider => [provider.tool, provider.backendId]),
 ) as Record<SetupProvider, string>;
 export const providerIcons: Partial<Record<SetupProvider, string>> = {
-  codex: './agent-icons/terminal.png',
-  claude: './agent-icons/code.png',
+  codex: './agent-icons/codex-light.png',
+  claude: './agent-icons/claude-code.svg',
 };
 export const isAcpTool = (provider: SetupProvider): boolean =>
   provider === 'antigravity' || provider === 'opencode';
