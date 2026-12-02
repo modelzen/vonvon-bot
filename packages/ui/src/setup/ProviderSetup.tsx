@@ -58,8 +58,8 @@ export function ProviderSetup(props: Props) {
         const installedNow = providerInstalled(tool);
         return <button key={id} type="button" className="provider-choice" aria-pressed={selected === id} onClick={() => setChoice(id)}>
           <span className="provider-choice__icon"><ProviderIcon provider={id} size={28}/></span>
-          <strong>{providerNames[id]}{isAcpTool(id) && <em className="provider-badge">ACP</em>}</strong>
-          <span>{providerVendors[id]}{readyNow ? ' · 已就绪' : installedNow ? ' · 已安装' : ''}</span>
+          <strong>{providerNames[id]}</strong>
+          <span>{providerVendors[id]}{isAcpTool(id) ? ' · ACP' : ''}{readyNow ? ' · 已就绪' : installedNow ? ' · 已安装' : ''}</span>
           <span className="provider-choice__mark" aria-hidden="true">{selected === id && <Check size={10}/>}</span>
         </button>;
       })}
@@ -70,11 +70,34 @@ export function ProviderSetup(props: Props) {
 
 type StatusTone = 'ready' | 'warn' | 'missing' | 'checking';
 
-function providerStatus(id: SetupProvider, tool?: ToolState): {label: string; tone: StatusTone} {
+const CLAUDE_PREVIEW_ALIASES: Readonly<Record<string, string>> = {
+  haiku: 'Haiku',
+  sonnet: 'Sonnet',
+  opus: 'Opus',
+  opusplan: 'Opus Plan',
+  'haiku[1m]': 'Haiku · 1M',
+  'sonnet[1m]': 'Sonnet · 1M',
+  'opus[1m]': 'Opus · 1M',
+};
+
+function previewModelLabel(provider: SetupProvider, model: {id: string; displayName?: string; source?: string}): {title: string; hint: string} {
+  if (provider === 'claude' && Object.hasOwn(CLAUDE_PREVIEW_ALIASES, model.id)) {
+    const alias = CLAUDE_PREVIEW_ALIASES[model.id]!;
+    const target = model.source || (model.displayName && model.displayName.toLowerCase() !== alias.toLowerCase() && model.displayName !== model.id ? model.displayName : undefined);
+    return {
+      title: target ? `${alias} (${target.split('/').at(-1)})` : alias,
+      hint: target ? `${alias} → ${target}` : model.id,
+    };
+  }
+  const title = model.displayName || model.id;
+  return {title, hint: model.source ? `${model.id} · ${model.source}` : model.id};
+}
+
+function providerStatus(id: SetupProvider, tool?: ToolState, liveReady = false): {label: string; tone: StatusTone} {
   if (!tool || tool.installation === 'unknown') return {label: '待检查', tone: 'checking'};
   if (tool.installation === 'missing') return {label: id === 'claude' ? '缺少运行组件' : '未安装', tone: 'missing'};
   if (tool.compatibility?.status === 'tooOld') return {label: '需要更新', tone: 'warn'};
-  if (providerAuthenticated(tool)) return {label: '已就绪', tone: 'ready'};
+  if (providerAuthenticated(tool) || liveReady) return {label: '已就绪', tone: 'ready'};
   if (tool.authentication === 'signedOut') return {label: '待配置', tone: 'warn'};
   return {label: '待检查', tone: 'checking'};
 }
@@ -84,6 +107,7 @@ export function ProviderManager(props: Props & {reveal?: SetupProvider}) {
   const remoteNote = where.isRemote && <p className="provider-check" role="note">{remoteToolsNote(where)}</p>;
   const [selected, setSelected] = useState<SetupProvider | null>();
   const [showUninstalled, setShowUninstalled] = useState(false);
+  const [liveReadyByProvider, setLiveReadyByProvider] = useState<Partial<Record<SetupProvider, boolean>>>({});
   useEffect(() => {if (props.reveal) setSelected(props.reveal);}, [props.reveal]);
   const provider = selected === undefined ? props.reveal : selected;
 
@@ -106,14 +130,20 @@ export function ProviderManager(props: Props & {reveal?: SetupProvider}) {
     </section>;
   }
 
-  const detectedProviders = SETUP_PROVIDERS.filter(id => props.snapshot.tools.find(item => item.tool === id)?.installation !== 'missing');
-  const missingProviders = SETUP_PROVIDERS.filter(id => props.snapshot.tools.find(item => item.tool === id)?.installation === 'missing');
+  const detectedProviders = SETUP_PROVIDERS.filter(id => {
+    const tool = props.snapshot.tools.find(item => item.tool === id);
+    return Boolean(tool && tool.installation !== 'missing');
+  });
+  const missingProviders = SETUP_PROVIDERS.filter(id => {
+    const tool = props.snapshot.tools.find(item => item.tool === id);
+    return !tool || tool.installation === 'missing';
+  });
   const primaryProviders = detectedProviders.length > 0 ? detectedProviders : [...SETUP_PROVIDERS];
   const hiddenProviders = detectedProviders.length > 0 ? missingProviders : [];
 
   const renderItem = (id: SetupProvider) => {
     const tool = props.snapshot.tools.find(item => item.tool === id);
-    const {label: status, tone} = providerStatus(id, tool);
+    const {label: status, tone} = providerStatus(id, tool, Boolean(liveReadyByProvider[id]));
     const subtitleParts: string[] = [];
     if (tool?.version) {
       subtitleParts.push(id === 'claude' ? `Agent SDK · ${tool.version}` : tool.version);
@@ -134,11 +164,16 @@ export function ProviderManager(props: Props & {reveal?: SetupProvider}) {
         </span>
         <span className={`provider-list-status provider-list-status--${tone}`}>
           <span className={`provider-status-dot provider-status-dot--${tone}`} aria-hidden="true"/>
-          {status}
+          <span>{status}</span>
         </span>
         <ChevronRight size={15} aria-hidden="true"/>
       </button>
-      <ProviderModelPreview provider={id} tool={tool} ready={props.ready}/>
+      <ProviderModelPreview
+        provider={id}
+        tool={tool}
+        ready={props.ready}
+        onLiveReady={ok => setLiveReadyByProvider(prev => (prev[id] === ok ? prev : {...prev, [id]: ok}))}
+      />
     </div>;
   };
 
@@ -166,13 +201,26 @@ export function ProviderManager(props: Props & {reveal?: SetupProvider}) {
   </section>;
 }
 
-function ProviderModelPreview({provider, tool, ready}: {provider: SetupProvider; tool?: ToolState; ready: boolean}) {
+function ProviderModelPreview({
+  provider,
+  tool,
+  ready,
+  onLiveReady,
+}: {
+  provider: SetupProvider;
+  tool?: ToolState;
+  ready: boolean;
+  onLiveReady?: (ok: boolean) => void;
+}) {
   const client = useClient();
   const where = useActiveDevice();
   const signature = providerSignature(tool);
-  const available = ready && providerInstalled(tool) && providerAuthenticated(tool);
+  const acp = isAcpTool(provider);
+  const available = ready && providerInstalled(tool) && (providerAuthenticated(tool) || (acp && tool?.authentication !== 'signedOut'));
   const [retry, setRetry] = useState(0);
   const readRetry = useRef(0);
+  const onLiveReadyRef = useRef(onLiveReady);
+  onLiveReadyRef.current = onLiveReady;
   const [catalog, setCatalog] = useState<{
     signature: string;
     reply?: Extract<CollaborationReply, {kind: 'providerModels'}>;
@@ -191,6 +239,7 @@ function ProviderModelPreview({provider, tool, ready}: {provider: SetupProvider;
         if (!current) return;
         if (reply.kind === 'providerModels' && reply.state === 'ready' && reply.models.length) {
           setCatalog({signature, reply});
+          onLiveReadyRef.current?.(true);
         } else {
           const message = reply.kind === 'providerModels' ? reply.message : reply.kind === 'refused' ? reply.message : undefined;
           setCatalog(previous => ({
@@ -199,6 +248,7 @@ function ProviderModelPreview({provider, tool, ready}: {provider: SetupProvider;
             stale: Boolean(previous?.signature === signature && previous.reply?.models.length),
             errorMessage: message,
           }));
+          if (!acp) onLiveReadyRef.current?.(false);
         }
       }).catch(error => {
         if (!current) return;
@@ -209,9 +259,11 @@ function ProviderModelPreview({provider, tool, ready}: {provider: SetupProvider;
           errorMessage: error instanceof Error ? error.message : undefined,
         }));
       });
+    } else {
+      onLiveReadyRef.current?.(false);
     }
     return () => {current = false;};
-  }, [client, provider, available, signature, retry]);
+  }, [client, provider, acp, available, signature, retry]);
 
   if (!available) return null;
   const result = catalog?.signature === signature ? catalog : undefined;
@@ -238,11 +290,10 @@ function ProviderModelPreview({provider, tool, ready}: {provider: SetupProvider;
     </span>
     {models?.length ? (
       <ul>
-        {models.map(model => (
-          <li key={model.id} title={model.source ? `${model.id} · ${model.source}` : model.id}>
-            {model.displayName || model.id}
-          </li>
-        ))}
+        {models.map(model => {
+          const {title, hint} = previewModelLabel(provider, model);
+          return <li key={model.id} title={hint}>{title}</li>;
+        })}
       </ul>
     ) : (
       <span className="provider-list-models__state" role="status">
@@ -331,7 +382,7 @@ export function ProviderPreparation({
             ? '未检测到可用配置'
             : '暂时无法确认';
   const candidates = state.tool?.candidates ?? [];
-  const resolvedExecutable = state.tool?.executable ?? source?.executable;
+  const resolvedExecutable = provider === 'codex' ? (source?.executable ?? state.tool?.executable) : (state.tool?.executable ?? source?.executable);
   const visibleModels = state.check?.models?.filter(model => !model.hidden);
 
   async function checkVersion() {
@@ -398,8 +449,8 @@ export function ProviderPreparation({
       {provider === 'codex' ? <>可以用 Codex App 或 <code>{command}</code> 命令行配置。</>
         : provider === 'claude' ? <>可以用 Claude Code（<code>{command}</code>）配置。</>
           : !installed && state.tool?.installHint ? <> {onDeviceText(where, state.tool.installHint)}</>
-            : state.tool?.authHint ? <> {onDeviceText(where, state.tool.authHint)}</>
-              : <>请先在终端使用 <code>{command}</code> 登录并确认可以正常对话。</>}
+            : !auth && state.tool?.authHint ? <> {onDeviceText(where, state.tool.authHint)}</>
+              : !auth ? <>请先在终端使用 <code>{command}</code> 完成配置并确认可以正常对话。</> : null}
     </p>
 
     {acp && (
@@ -434,7 +485,7 @@ export function ProviderPreparation({
     {management && <>
       {installed && (
         <div className="provider-models-heading">
-          <span>可用模型{state.check?.stale ? ' · 上次读取' : ''}</span>
+          <span>实时模型目录{visibleModels?.length ? ` · ${visibleModels.length} 个模型` : ''}{state.check?.stale ? ' · 上次读取' : ''}</span>
           <Button size="sm" disabled={disabled || state.check?.state === 'checking'} onClick={() => void state.verify()}>刷新模型</Button>
         </div>
       )}
@@ -443,21 +494,24 @@ export function ProviderPreparation({
         <details className="provider-models" open>
           <summary><span>可用模型</span><span>{visibleModels.length}</span></summary>
           <div className="provider-models__list">
-            {visibleModels.map(model => (
-              <div key={model.id}>
-                <div className="provider-model-row-head">
-                  <strong title={model.id}>{model.displayName || model.id}</strong>
-                  {model.source && <span className="provider-model-source">{model.source}</span>}
+            {visibleModels.map(model => {
+              const efforts = model.supportedEfforts ?? [];
+              return (
+                <div key={model.id}>
+                  <div className="provider-model-row-head">
+                    <strong title={model.id}>{model.displayName || model.id}</strong>
+                    {model.source && <span className="provider-model-source">{model.source}</span>}
+                  </div>
+                  {(model.displayName && model.displayName !== model.id || efforts.length > 0) && (
+                    <span className="provider-model-meta">
+                      {model.displayName && model.displayName !== model.id ? model.id : ''}
+                      {model.displayName && model.displayName !== model.id && efforts.length > 0 ? ' · ' : ''}
+                      {efforts.length > 0 ? `思考：${efforts.join(' / ')}` : ''}
+                    </span>
+                  )}
                 </div>
-                {(model.displayName && model.displayName !== model.id || model.supportedEfforts.length > 0) && (
-                  <span className="provider-model-meta">
-                    {model.displayName && model.displayName !== model.id ? model.id : ''}
-                    {model.displayName && model.displayName !== model.id && model.supportedEfforts.length > 0 ? ' · ' : ''}
-                    {model.supportedEfforts.length > 0 ? `思考：${model.supportedEfforts.join(' / ')}` : ''}
-                  </span>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </details>
       ) : null}
@@ -478,7 +532,7 @@ export function ProviderPreparation({
           {(provider === 'codex' || acp) && <>
             <div><dt>当前版本</dt><dd>{currentVersion ?? (state.tool?.installation === 'missing' ? '未安装' : '暂时无法确认')}</dd></div>
             {provider === 'codex' && <div><dt>最新版本</dt><dd>{latestVersion ?? (!source ? '正在检测…' : '暂时无法查询')}</dd></div>}
-            <div><dt>可执行文件</dt><dd><code>{resolvedExecutable ?? (state.tool?.installation === 'missing' ? '未检测到' : '暂时无法确认')}</code></dd></div>
+            <div><dt>安装位置</dt><dd><code>{resolvedExecutable ?? (state.tool?.installation === 'missing' ? '未检测到' : '暂时无法确认')}</code></dd></div>
           </>}
           {state.tool?.configPath && (
             <div><dt>原生配置</dt><dd><code>{state.tool.configPath}</code></dd></div>

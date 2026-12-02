@@ -115,7 +115,7 @@ export function useProviderSetup(provider: SetupProvider, snapshot: DesktopSnaps
             stale: Boolean(previous?.length),
             message: !current || current.installation === 'unknown'
               ? current?.message || '暂时无法确认安装状态，请重新检测。'
-              : current.installHint || current.message,
+              : undefined,
           });
         }
         return;

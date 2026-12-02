@@ -1,4 +1,4 @@
-import {Blocks, Sparkles} from 'lucide-react';
+import {Blocks, Globe, Sparkles} from 'lucide-react';
 import {isDecisionApiProvider} from './decision-helpers';
 
 /** Crisp brand mark for every built-in Provider & Decision service (inspired by Magpie). */
@@ -10,7 +10,7 @@ export function ProviderIcon({provider, size = 18, className = ''}: {provider: s
           : provider;
 
   if (key === 'codex-appserver') {
-    return <img className={`provider-brand-img provider-brand-img--codex ${className}`.trim()} src="./agent-icons/codex-light.png" width={size} height={size} alt=""/>;
+    return <img className={`provider-brand-img ${className}`.trim()} src="./agent-icons/codex-light.png" width={size} height={size} alt=""/>;
   }
   if (key === 'claude-agent') {
     return <img className={`provider-brand-img ${className}`.trim()} src="./agent-icons/claude-code.svg" width={size} height={size} alt=""/>;
@@ -37,6 +37,22 @@ export function ProviderIcon({provider, size = 18, className = ''}: {provider: s
         <rect x="9" y="8" width="6" height="8" rx="1" fill="currentColor" opacity="0.22"/>
       </svg>
     );
+  }
+  if (key === 'typesafe') {
+    return <img className={`provider-brand-img ${className}`.trim()} src="./agent-icons/typesafe.png" width={size} height={size} alt=""/>;
+  }
+  if (key === 'vercel') {
+    return (
+      <svg className={`provider-brand-svg ${className}`.trim()} width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 4.5L20.5 19H3.5L12 4.5Z" fill="currentColor"/>
+      </svg>
+    );
+  }
+  if (key === 'openrouter') {
+    return <span className={`provider-brand-letter ${className}`.trim()} style={{width: size, height: size}} aria-hidden="true">OR</span>;
+  }
+  if (key === 'custom') {
+    return <Globe size={Math.max(13, size - 2)} className={`provider-brand-svg ${className}`.trim()} aria-hidden="true"/>;
   }
   if (isDecisionApiProvider(key)) {
     return <span className={`provider-brand-letter ${className}`.trim()} style={{width: size, height: size}} aria-hidden="true">J</span>;

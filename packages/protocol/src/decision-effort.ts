@@ -56,7 +56,7 @@ export function defaultBackendDecisionModel(
     ?? visible[0]!).id;
 }
 
-/** Lowest available reasoning effort for latency-sensitive judgements on any backend. */
+/** Lowest available reasoning effort for latency-sensitive judgements across backends. */
 export function defaultBackendDecisionEffort(
   backendId: string,
   model: string,

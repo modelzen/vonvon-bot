@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hostViewSchema } from '@vonvon/protocol';
 import { createHostSettings } from '../src/admin/host-settings';
 import { readServiceCodexBin, saveServiceCodexBin } from '../src/service/codex-bin';
 import type { HostSettingsView } from '../src/admin/settings-types';
@@ -155,6 +156,7 @@ describe('global judge model settings', () => {
     const f = await fixture();
     const other = createHostSettings({ appDir: f.appDir });
     const first = await f.read();
+    expect(() => hostViewSchema.parse(first)).not.toThrow();
     expect(Object.keys(first.sections.judge.effective.byProvider).sort()).toEqual(['claude-agent', 'codex-appserver', 'custom', 'openrouter', 'typesafe', 'vercel']);
     expect(first.sections.judge.stored.byProvider).toEqual({});
     const edit = { scope: { kind: 'host' as const }, section: 'judge' as const, revision: first.sections.judge.revision,

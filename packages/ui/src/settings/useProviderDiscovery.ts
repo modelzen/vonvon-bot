@@ -21,7 +21,12 @@ export function useProviderDiscovery(tools?: readonly ToolState[]) {
   const pendingByBackend = useRef(new Map<string, Promise<{state: ToolState['authentication']; message: string}>>());
   const checkedAttempt = useRef(0);
   const retry = useCallback(() => {
-    setResult(previous => ({...previous, checking: true, message: undefined}));
+    setResult(previous => ({
+      ...previous,
+      providers: previous.providers.filter(provider => provider.id === 'codex-appserver'),
+      checking: true,
+      message: undefined,
+    }));
     setAttempt(value => value + 1);
   }, []);
   useEffect(() => {

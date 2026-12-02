@@ -59,7 +59,7 @@ export function DecisionFields({groupBackend, value, effective, onChange, disabl
   providers: Provider[]; services?: DecisionModelsView; catalogs?: DecisionCatalogs; tools?: readonly ToolState[]; configuration?: DecisionConfigurationState;
   onProviderChange?: (provider: string) => void; onOpenProviders?: () => void; onOpenSecrets?: (provider?: string) => void; initial?: boolean;
 }) {
-  const {catalogs: loadedCatalogs} = useDecisionCatalogs(suppliedCatalogs === undefined);
+  const {catalogs: loadedCatalogs, refreshing, refresh} = useDecisionCatalogs(suppliedCatalogs === undefined);
   const catalogs = suppliedCatalogs ?? loadedCatalogs;
   const service = services?.find(item => item.provider === 'typesafe');
   const decisionServices: DecisionPickerService[] = DECISION_API_PROVIDERS.map(provider => {
@@ -72,6 +72,8 @@ export function DecisionFields({groupBackend, value, effective, onChange, disabl
   return <div className="gd-decision-fields">
     {!editable && <p className="gd-note" role="alert">当前客户端无法编辑已保存的决策设置。</p>}
     <DecisionPicker value={selection} catalogs={catalogs} jevModels={service?.models} decisionServices={decisionServices} context="group" disabled={disabled || !editable}
+      refreshing={refreshing}
+      onRefresh={suppliedCatalogs === undefined ? () => void refresh() : undefined}
       availableProviders={providers.map(provider => provider.id)} keyState={!services ? 'loading' : !service || service.keyUnreadable ? 'unreadable' : service.keySet ? 'ready' : 'missing'}
       onOpenProviders={onOpenProviders} onManageKey={onOpenSecrets ? (provider = 'typesafe') => onOpenSecrets(provider) : undefined}
       onChange={next => {

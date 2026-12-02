@@ -164,6 +164,7 @@ export function EffortSliderPill({
  */
 export function MagpieModelPicker({
   label,
+  effortLabel,
   selectedId,
   selectedProvider,
   selectedName,
@@ -184,6 +185,7 @@ export function MagpieModelPicker({
   footerNote,
 }: {
   label: string;
+  effortLabel?: string;
   selectedId: string | null;
   selectedProvider?: string;
   selectedName?: string;
@@ -442,7 +444,7 @@ export function MagpieModelPicker({
 
         {showEffort && onEffortChange && (
           <EffortSliderPill
-            label={`${label}思考强度`}
+            label={effortLabel ?? `${label}思考强度`}
             value={effortValue}
             efforts={efforts}
             disabled={disabled || effortDisabled}

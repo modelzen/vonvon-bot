@@ -271,13 +271,14 @@ describe('judge settings: the view', () => {
     let a = await o.read(agent) as AgentSettingsView;
     expect(a.sections.judge.stored).toEqual({ selection: { kind: 'default' } });
     expect(a.sections.judge.effective).toEqual({ selection: { kind: 'llm', backend: 'codex-appserver', model: 'gpt-6-luna', effort: 'low' } });
-    expect(a.judgeByBackend).toEqual({ 'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' }, 'claude-agent': { model: 'haiku', source: 'default' } });
+    expect(a.judgeByBackend).toMatchObject({ 'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' }, 'claude-agent': { model: 'haiku', source: 'default' } });
+    expect(Object.keys(a.judgeByBackend ?? {}).sort()).toEqual(['antigravity-acp', 'claude-agent', 'codex-appserver', 'opencode-acp']);
 
     await save(agent, { kind: 'llm', backend: 'claude-agent', model: 'sonnet' });
     o = owner();
     a = await o.read(agent) as AgentSettingsView;
     expect(a.sections.judge.effective.selection).toEqual({ kind: 'llm', backend: 'claude-agent', model: 'sonnet' });
-    expect(a.judgeByBackend).toEqual({ 'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' }, 'claude-agent': { model: 'sonnet', source: 'bot' } });
+    expect(a.judgeByBackend).toMatchObject({ 'codex-appserver': { model: 'gpt-6-luna', effort: 'low', source: 'default' }, 'claude-agent': { model: 'sonnet', source: 'bot' } });
     // a Codex group: the bot's Claude model does not apply
     let p = await o.read(project) as ProjectSettingsView;
     expect(p.sections.judge.effective.selection).toEqual({ kind: 'llm', backend: 'codex-appserver', model: 'gpt-6-luna', effort: 'low' });
@@ -294,7 +295,12 @@ describe('judge settings: the view', () => {
     const o = owner();
     const a = await o.read(agent) as AgentSettingsView;
     expect(a.sections.judge.effective.selection).toEqual(JEV);
-    expect(a.judgeByBackend).toEqual({ 'codex-appserver': { model: 'jev-latest', provider: 'typesafe', source: 'bot' }, 'claude-agent': { model: 'jev-latest', provider: 'typesafe', source: 'bot' } });
+    expect(a.judgeByBackend).toEqual({
+      'codex-appserver': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
+      'claude-agent': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
+      'antigravity-acp': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
+      'opencode-acp': { model: 'jev-latest', provider: 'typesafe', source: 'bot' },
+    });
     expect((await o.read(project) as ProjectSettingsView).sections.judge.effective.selection).toEqual(JEV);
     await save(project, { kind: 'llm', model: 'gpt-6-luna' });
     expect((await o.read(project) as ProjectSettingsView).sections.judge.effective.selection).toEqual({ kind: 'llm', backend: 'codex-appserver', model: 'gpt-6-luna', effort: 'low' });
@@ -361,10 +367,14 @@ describe('judge settings: the view', () => {
   it('smartPrompt: source, path, text, format lines, sample input; each backend\'s note', async () => {
     const o = owner();
     let a = await o.read(agent) as AgentSettingsView;
-    expect(a.smartPrompt).toEqual({
+    expect(a.smartPrompt).toMatchObject({
       source: 'default', path: join(botDir(), 'SMART.md'), text: DEFAULT_SMART_PROMPT, formatLines: { ...JUDGE_FORMAT_LINES, mentioned: JUDGE_FORMAT_LINES.main },
-      inputExample: JUDGE_INPUT_EXAMPLE, backendNote: `${JUDGE_CODEX_NOTE}\n${JUDGE_CLAUDE_NOTE}`, maxLength: 8000,
+      inputExample: JUDGE_INPUT_EXAMPLE, maxLength: 8000,
     });
+    expect(a.smartPrompt?.backendNote).toContain(JUDGE_CODEX_NOTE);
+    expect(a.smartPrompt?.backendNote).toContain(JUDGE_CLAUDE_NOTE);
+    expect(a.smartPrompt?.backendNote).toContain('Antigravity');
+    expect(a.smartPrompt?.backendNote).toContain('OpenCode');
     await mkdir(join(botDir(), 'groups', 'oc_demo'), { recursive: true });
     await writeFile(join(botDir(), 'SMART.md'), 'bot 的提示词');
     let p = await o.read(project) as ProjectSettingsView;
@@ -406,14 +416,17 @@ describe('provider-only group settings admission', () => {
     const a=await o.read(agent) as AgentSettingsView;
     expect(a.sections.judge.stored.selection).toEqual(choice);
     expect(a.judgeByBackend).toEqual({
-      'codex-appserver':{model,provider,source:'bot'},'claude-agent':{model,provider,source:'bot'},
+      'codex-appserver': { model, provider, source: 'bot' },
+      'claude-agent': { model, provider, source: 'bot' },
+      'antigravity-acp': { model, provider, source: 'bot' },
+      'opencode-acp': { model, provider, source: 'bot' },
     });
     expect(a.smartPrompt).toMatchObject({formatLines:{...DECISION_FORMAT_LINES,mentioned:DECISION_FORMAT_LINES.main}});
     expect(a.smartPrompt).not.toHaveProperty('backendNote');
     const p=await o.read(project) as ProjectSettingsView;
     expect(p.identity.backend).toBe('codex-appserver');
     expect(p.smartPrompt).not.toHaveProperty('backendNote');
-    expect(backendFor.mock.calls.every(([id])=>id==='codex-appserver'||id==='claude-agent')).toBe(true);
+    expect(backendFor.mock.calls.every(([id])=>id==='codex-appserver'||id==='claude-agent'||id==='antigravity-acp'||id==='opencode-acp')).toBe(true);
   });
   it('requires the shared custom endpoint and snapshots only its model and provider',async()=>{
     secrets={'custom-decision-api-key':'fixture-key'};

@@ -1,7 +1,9 @@
 import {useCallback, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
 import {DEFAULT_DM_SMART_RULES_TEXT, smartRulesText} from '@vonvon/protocol';
 import {Blocks, ChevronDown, ChevronRight, Folder, GitBranch, Plus, RefreshCw, Search, X} from 'lucide-react';
-import {backendLabel, isKnownJudgeSelection, type Agent, type AgentId, type DecisionModelsView, type DesktopSnapshot, type JudgeSelectionView, type Membership, type ModelCatalog, type ProjectId, type ProjectSettingsView, type SettingsReply, type SkillSource, type ToolState} from '@vonvon/protocol';
+import {backendLabel, isAcpBackendId, isKnownJudgeSelection, type Agent, type AgentId, type DecisionModelsView, type DesktopSnapshot, type JudgeSelectionView, type Membership, type ModelCatalog, type ProjectId, type ProjectSettingsView, type SettingsReply, type SkillSource, type ToolState} from '@vonvon/protocol';
+import {ProviderIcon} from './ProviderBadge';
+import {formatEffortLabel} from './decision-helpers';
 import {useActiveDevice, useClient} from '../client-context';
 import {settingAnchor} from '../search';
 import {onDevice, updateServerText, whereName} from '../device-copy';
@@ -68,8 +70,7 @@ function providerChoices(providers: Provider[], current: string) {
   return [...providers.map(provider => ({value: provider.id, label: provider.displayName, disabled: false})), ...(!providers.some(provider => provider.id === current) && current ? [{value: current, label: `${backendLabel(current)}（当前不可用）`, disabled: true}] : [])];
 }
 function providerIcon(backend: string) {
-  const path = backend === 'codex-appserver' ? './agent-icons/codex-light.png' : backend === 'claude-agent' ? './agent-icons/claude-code.svg' : undefined;
-  return path ? <img src={path} className={backend === 'codex-appserver' ? 'gd-provider-icon--codex' : undefined} alt="" width={16} height={16}/> : <Blocks size={16} aria-hidden="true"/>;
+  return <ProviderIcon provider={backend} size={16}/>;
 }
 export function GroupDesignSettings(props: Props) {
   return <GroupSettingsLoader key={`${props.scope.botId}:${props.scope.projectName}`} {...props}/>;
@@ -157,7 +158,7 @@ export function GroupSettingsContent({view, refresh, tab, tools, member, snapsho
     : tab === 'role' ? [sections.role] : tab === 'model' ? [sections.modelAccess, ...(dm ? [] : [sections.permission, sections.workspace])]
     : tab === 'permission' ? [sections.permission]
     : dm ? [sections.conversation, ...(view.identity.kind === 'smart' ? [sections.smartRules, sections.judge] : [])]
-    : [...(view.identity.kind !== 'smart' ? [sections.response] : []), ...(view.identity.backend !== 'claude-agent' ? [sections.run] : []), sections.permission, sections.presentation, ...(view.identity.kind === 'smart' ? [sections.judge, sections.smartRules] : [])];
+    : [...(view.identity.kind !== 'smart' ? [sections.response] : []), ...(view.identity.backend === 'codex-appserver' ? [sections.run] : []), sections.permission, sections.presentation, ...(view.identity.kind === 'smart' ? [sections.judge, sections.smartRules] : [])];
   const notices: ReadonlyMessage[] = [];
   for (const section of relevant) if (section?.access.kind === 'readonly' && !hasReadonlyMessage([...outerReadonly, ...notices], section.access)) notices.push(section.access);
   return <AnnouncedReadonlyMessages.Provider value={[...outerReadonly, ...notices]}>
@@ -255,22 +256,48 @@ export function ModelAccessFields({botId, value, onChange, disabled, providers, 
         {onCheckProviders && <IconButton size="sm" variant="ghost" label="重新检查 Provider" title="重新检查 Provider 是否可用" disabled={checkingProviders} onClick={onCheckProviders}><RefreshCw size={14}/></IconButton>}</div>
       {onOpenProviders && <Button size="sm" variant="ghost" onClick={onOpenProviders}>Provider 设置<ChevronRight size={13}/></Button>}
     </div>
-    {permissionName && value.backend !== savedBackend && <p className="gd-model-compact-notice" role="status">换 Provider 后，权限仍是「{permissionName}」；自定义设置会清掉。</p>}
+    {permissionName && value.backend !== savedBackend && <p className="gd-model-compact-notice" role="status">
+      {isAcpBackendId(value.backend) && permissionName !== '完全访问'
+        ? `切换到 ${backendLabel(value.backend)} 后，因暂不支持受限沙箱，执行权限将切换为「完全访问」；自定义设置会清掉。`
+        : `换 Provider 后，权限仍是「${permissionName}」；自定义设置会清掉。`}
+    </p>}
     {!available && <div className="gd-model-compact-notice" role="status"><span>此 Provider 暂不可用，已保存的选择仍保留。</span>{onOpenProviders && <Button size="sm" onClick={onOpenProviders}>检查 Provider</Button>}</div>}
     <Catalog key={value.backend} botId={botId} backend={value.backend} purpose="project" showStatus={false}>{(catalog, catalogControls) => <ModelAccessChoices dm={dm} fieldIssues={fieldIssues} value={value} onChange={onChange} catalog={catalog?.backend === value.backend ? catalog : undefined} catalogControls={catalogControls} disabled={disabled || !available} onCatalog={onCatalog}/>}</Catalog>
   </div>;
 }
 export function ModelAccessChoices({value, onChange, catalog, catalogControls, disabled, onCatalog, fieldIssues, dm}: {dm?: boolean; fieldIssues?: SettingsFieldIssue[]; value: ModelAccess; onChange: (value: ModelAccess) => void; catalog?: ModelCatalog; catalogControls?: CatalogControls; disabled: boolean; onCatalog?: (catalog: ModelCatalog | undefined) => void}) {
   useEffect(() => {onCatalog?.(catalogControls?.loading ? undefined : catalog);}, [catalog, catalogControls?.loading, onCatalog]);
+  // Auto-preselect all visible models + concrete default model/effort right after switching Provider so users never see false red errors.
+  useEffect(() => {
+    if (disabled || catalogControls?.loading || !catalog || catalog.backend !== value.backend || catalog.state !== 'ready' || value.models.length > 0) return;
+    const visible = catalog.models.filter(model => !model.hidden);
+    if (!visible.length) return;
+    const primary = visible.find(model => model.isDefault) ?? visible[0]!;
+    const modelEfforts = Object.fromEntries(visible.map(model => [model.id, [...model.supportedEfforts]]));
+    const efforts = [...new Set(visible.flatMap(model => model.supportedEfforts))];
+    const defaultEffort = primary.supportedEfforts.length
+      ? (primary.supportedEfforts.includes(primary.defaultEffort) ? primary.defaultEffort : primary.supportedEfforts[0])
+      : undefined;
+    onChange({
+      backend: value.backend,
+      models: visible.map(model => model.id),
+      efforts,
+      modelEfforts,
+      modelServiceTiers: {},
+      defaultModel: primary.id,
+      defaultEffort,
+    });
+  }, [disabled, catalogControls?.loading, catalog, value.backend, value.models.length, onChange]);
   const problems = modelAccessProblems(value, catalogControls?.loading ? undefined : catalog);
   const fieldError = (fields: string[]) => fieldIssues?.filter(issue => fields.includes(issue.field)).map(issue => issue.message).join('；') || undefined;
   const errors = {models: fieldError(['models', 'defaultModel', 'modelServiceTiers']) ?? problems.models, efforts: fieldError(['efforts', 'modelEfforts', 'defaultEffort']) ?? problems.efforts};
   const problem = errors.models ?? errors.efforts ?? problems.catalog;
   const status = catalogControls?.loading ? '正在刷新模型和思考强度，已保存的选择仍保留。' : catalogControls?.error;
   const {id, model, effort} = modelAccessDefault(value, catalog?.backend === value.backend ? catalog.models : []);
-  const defaults = `${model?.displayName ?? id ?? '请选择'}${model?.supportedEfforts.length && effort ? ` · ${effort}` : ''}`;
+  const defaults = `${model?.displayName ?? id ?? '请选择'}${model?.supportedEfforts.length && effort ? ` · ${formatEffortLabel(effort)}` : ''}`;
   return <>
     <CompactModelSelection errors={errors} value={value} onChange={onChange} catalog={catalog} catalogControls={catalogControls} disabled={disabled}/>
+    {catalog?.note && <p className="gd-model-compact-note" role="note">{catalog.note}</p>}
     {status ? <p className="gd-model-compact-note" role="status">{status}</p> : !problem && <p className="gd-model-compact-note">{dm ? `新会话默认：${defaults}。` : `群内通过 /model 切换；新话题默认：${defaults}。`}</p>}
   </>;
 }

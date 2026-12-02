@@ -423,13 +423,12 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
       }
       return { ...base, models: listed, state: 'fallback', ...(errDetail ? { error: errDetail } : {}), ...(note ? { note } : {}) };
     }
-    catch (error) {
-      const detail = error instanceof Error ? error.message.split('\n')[0]?.trim().slice(0, 200) : '';
+    catch {
       return {
         ...base,
         models: [],
         state: 'unavailable',
-        error: detail || '后端模型列表暂时不可用'
+        error: '后端模型列表暂时不可用'
       };
     }
   }

@@ -145,7 +145,12 @@ export function createHostSettings(options: {
         const value = edit.patch.codexBin;
         const nextProviderBins = edit.patch.providerBins;
         if (value === undefined && nextProviderBins === undefined) return { kind: 'rejected', fields: [{ field: 'codexBin', message: '请选择执行程序或恢复自动查找。' }] };
-        if (current.sections.execution.revision !== edit.revision) return { kind: 'conflict', current: section(current, 'execution') };
+        const existingProviderBins = readProviderBins(appDir);
+        const codexUnchanged = value === undefined || readServiceCodexBin(appDir) === value;
+        const providersUnchanged = nextProviderBins === undefined
+          || Object.entries(nextProviderBins).every(([k, v]) => (k === 'codex-appserver' ? readServiceCodexBin(appDir) === v : (existingProviderBins[k] ?? null) === v));
+        const unchanged = codexUnchanged && providersUnchanged;
+        if (!unchanged && current.sections.execution.revision !== edit.revision) return { kind: 'conflict', current: section(current, 'execution') };
         const validateExecutablePath = async (field: string, binPath: string | null): Promise<SettingsSave | undefined> => {
           if (binPath === null) return undefined;
           if (!isAbsolute(binPath) || /[\r\n\0]/.test(binPath)) {
@@ -172,11 +177,7 @@ export function createHostSettings(options: {
             if (problem) return problem;
           }
         }
-        const existingProviderBins = readProviderBins(appDir);
-        const codexUnchanged = value === undefined || readServiceCodexBin(appDir) === value;
-        const providersUnchanged = nextProviderBins === undefined
-          || Object.entries(nextProviderBins).every(([k, v]) => (k === 'codex-appserver' ? readServiceCodexBin(appDir) === v : (existingProviderBins[k] ?? null) === v));
-        if (codexUnchanged && providersUnchanged) return { kind: 'saved', section: section(current, 'execution'), effects: [] };
+        if (unchanged) return { kind: 'saved', section: section(current, 'execution'), effects: [] };
         current = await view();
         if (current.sections.execution.revision !== edit.revision) return { kind: 'conflict', current: section(current, 'execution') };
         if (value !== undefined) saveServiceCodexBin(value, appDir);

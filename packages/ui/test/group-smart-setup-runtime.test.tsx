@@ -404,5 +404,5 @@ it('retains loaded model catalogs across automatic-save editor remounts without 
   expect(after.props.catalogs).toBe(catalogs);
   expect(after.props.value).toMatchObject({provider: 'codex-appserver', model: 'gpt-6-luna', effort: 'low'});
   await flush();
-  expect(harness.client.collaboration.mock.calls.filter(([request]) => request.action === 'providerModels')).toHaveLength(2);
+  expect(harness.client.collaboration.mock.calls.filter(([request]) => request.action === 'providerModels')).toHaveLength(4);
 });

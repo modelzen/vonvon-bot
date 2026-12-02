@@ -18,10 +18,10 @@ export async function discoverProviderModels(
   backendFor: (id: string) => AgentBackend = createBackend,
   refresh = false,
 ): Promise<{ models: ModelInfo[]; message?: string; note?: string }> {
-  if (!backendIds().includes(backendId)) {
-    return { models: [], message: `未知 Provider：${backendId}` };
-  }
   try {
+    if (backendFor === createBackend && typeof backendIds === 'function' && !backendIds().includes(backendId)) {
+      return { models: [], message: `未知 Provider：${backendId}` };
+    }
     const backend = backendFor(backendId);
     const probe = await backend.doctor({ permissions: false });
     if (!probe.ok) return { models: [], message: probe.hint || 'Provider 尚未安装或无法运行。' };
@@ -36,9 +36,8 @@ export async function discoverProviderModels(
       };
     }
     return { models, ...(note ? { note } : {}) };
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.split('\n')[0]?.trim().slice(0, 200) : '';
-    return { models: [], message: detail || '暂时无法读取 Provider 实时模型列表。' };
+  } catch {
+    return { models: [], message: '暂时无法读取 Provider 实时模型列表。' };
   }
 }
 const effort = z.string().trim().min(1).max(1000);

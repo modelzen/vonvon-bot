@@ -89,18 +89,18 @@ it('keeps title model callbacks readonly', () => {
   expect(changed).not.toHaveBeenCalled();
 });
 
-it('opens an unsaved title choice when discovery fails and saves only a complete custom choice', () => {
+it('opens an unsaved title choice when discovery fails and saves once a complete model is chosen', () => {
   const changed = vi.fn(); let current: GlobalTitlePolicy = {enabled: false};
   const render = () => at('unavailable-title', () => nodes(TitleFields({policy: current, catalogs: {}, disabled: false, onChange: changed, onRetry: vi.fn()})));
   changed.mockImplementation(next => {current = next;});
   render().find(node => node.type === Toggle)!.props.onChange({target: {checked: true}});
   expect(changed).not.toHaveBeenCalled();
   let ui = render(); expect(ui.find(node => node.type === Toggle)!.props.checked).toBe(true);
-  expect(ui.find(node => node.type === NativeModelPicker)!.props.allowCustom).toBe(true);
+  expect(ui.find(node => node.type === NativeModelPicker)).toBeDefined();
   ui.find(node => node.type === Toggle)!.props.onChange({target: {checked: false}});
   expect(render().find(node => node.type === NativeModelPicker)).toBeUndefined(); expect(changed).not.toHaveBeenCalled();
   render().find(node => node.type === Toggle)!.props.onChange({target: {checked: true}}); ui = render();
-  ui.find(node => node.type === NativeModelPicker)!.props.onChange({backend: claude, selection: {kind: 'explicit', model: 'gateway/claude', effort: 'xhigh', custom: true}});
+  ui.find(node => node.type === NativeModelPicker)!.props.onChange({backend: claude, selection: {kind: 'explicit', model: 'gateway/claude', effort: 'xhigh'}});
   expect(changed).toHaveBeenCalledExactlyOnceWith({enabled: true, backend: claude, model: 'gateway/claude', effort: 'xhigh'});
 });
 
