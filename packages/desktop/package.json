@@ -16,7 +16,7 @@
     "@vonvon/client": "0.1.0",
     "@vonvon/protocol": "0.1.0",
     "electron-updater": "6.8.11",
-    "ws": "8.22.0",
+    "ws": "8.23.0",
     "zod": "4.6.6"
   },
   "main": "dist/main.cjs",
