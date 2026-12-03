@@ -12,7 +12,7 @@ import { permissionTable, PermissionInputError, tableEnv, tierEffect, tierInfo, 
 import { acceptsBackendEffort, getCompletionReminderConfig, getMaxConcurrentRuns, getPendingPolicy, getRunIdleTimeoutMs, getSessionTitleConfig, getSessionTitleEfforts, type AppConfig, type AppPreferences } from '../config/schema';
 import { paths } from '../config/paths';
 import { admitDirectorySettings, resolveProjectsRootDir } from '../config/directories';
-import { botBackendId, groupBackendId, groupPermission, resolveCommentsExecution, resolveModelPreference, resolveProjectModelAccess, projectModelAllowed, projectSpeedAllowed } from '../config/execution';
+import { botBackendId, configuredModelEfforts, effectiveProjectModelAccess, groupBackendId, groupPermission, resolveCommentsExecution, resolveModelPreference, resolveProjectModelAccess, projectModelAllowed, projectSpeedAllowed } from '../config/execution';
 import { isProjectId } from '../project/library';
 import { dmChatId, effectiveMode, getProjectByChatId, getProjectByName, listProjects, mutateProject, mutateProjectByChatId, noMentionOf, pendingPolicyOf, sessionModeOf, type Project, type ProjectWorkspace } from '../project/registry';
 import { getSession, listSessions, isRetiredKey, mutateSession, RETIRED_KEY_TEXT, type SessionRecord } from '../bot/session-store';
@@ -626,7 +626,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
     if (section === 'smartRules' && !p.smartRules && !p.dm) return [botId, projectRaw(p, section), (await (deps.readSmartPrompt ?? readSmartPrompt)(botId, p.chatId)).text];
     return [botId, projectRaw(p, section)];
   }
-  async function validateModelAccess(value: T.ProjectSections['modelAccess'], previous: T.ProjectSections['modelAccess']): Promise<ModelInfo[]> {
+  async function validateModelAccess(value: T.ProjectSections['modelAccess'], previous: T.ProjectSections['modelAccess'], options?: { explicitDefaultEffort?: boolean }): Promise<ModelInfo[]> {
     if (!backendIds().includes(value.backend)) throw new ModelAccessInputError('backend', '请选择支持的 Provider');
     if (!value.models.length || new Set(value.models).size !== value.models.length) throw new ModelAccessInputError('models', '至少选择一个模型，模型不能重复');
     if (new Set(value.efforts).size !== value.efforts.length) throw new ModelAccessInputError('efforts', 'Effort 不能重复');
@@ -634,8 +634,8 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
     // Fallback metadata cannot authorize new models, efforts, or a provider
     // switch. An empty trusted catalog retains the existing subset-only path.
     const catalog = discovered.state === 'ready' ? discovered.models : [];
-    const previousEfforts = (id: string) => previous.modelEfforts?.[id] ?? previous.efforts;
-    const efforts = (id: string) => value.modelEfforts?.[id] ?? value.efforts;
+    const previousEfforts = (id: string) => configuredModelEfforts(previous, id);
+    const efforts = (id: string) => configuredModelEfforts(value, id);
     if (Object.keys(value.modelEfforts ?? {}).some(id => !value.models.includes(id))) throw new ModelAccessInputError('modelEfforts', 'Effort 策略包含未选择的模型');
     if (Object.keys(value.modelServiceTiers ?? {}).some(id => !value.models.includes(id))) throw new ModelAccessInputError('modelServiceTiers', '速度档位策略包含未选择的模型');
     for (const id of value.models) {
@@ -643,7 +643,8 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
       const model = catalog.find(m => m.id === id && !m.hidden);
       const selectedEfforts = efforts(id);
       const selectedTiers = value.modelServiceTiers?.[id] ?? [];
-      const effortField = value.modelEfforts?.[id] ? 'modelEfforts' : 'efforts';
+      const hasExplicitPerModel = Boolean(value.modelEfforts?.[id]?.length);
+      const effortField = hasExplicitPerModel ? 'modelEfforts' : 'efforts';
       if (new Set(selectedEfforts).size !== selectedEfforts.length) throw new ModelAccessInputError(effortField, `模型 ${id} 的 Effort 不能重复`);
       if (new Set(selectedTiers).size !== selectedTiers.length) throw new ModelAccessInputError('modelServiceTiers', `模型 ${id} 的速度档位不能重复`);
       if (!model) {
@@ -654,7 +655,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
         if (selectedEfforts.some(e => !previousEfforts(id).includes(e))) throw new SettingsInputError('无法验证新增 Effort，请刷新模型目录');
         if (selectedTiers.some(t => !(previous.modelServiceTiers?.[id] ?? []).includes(t))) throw new SettingsInputError('无法验证新增速度档位，请刷新模型目录');
       } else {
-        if (model.supportedEfforts.length && (!selectedEfforts.some(e => model.supportedEfforts.includes(e)) || (value.modelEfforts?.[id] && selectedEfforts.some(e => !model.supportedEfforts.includes(e))))) throw new ModelAccessInputError(effortField, `模型 ${id} 的 Effort 选择无效，请从支持的值中选择：${model.supportedEfforts.join('、')}`);
+        if (model.supportedEfforts.length && (!selectedEfforts.some(e => model.supportedEfforts.includes(e)) || (hasExplicitPerModel && selectedEfforts.some(e => !model.supportedEfforts.includes(e))))) throw new ModelAccessInputError(effortField, `模型 ${id} 的 Effort 选择无效，请从支持的值中选择：${model.supportedEfforts.join('、')}`);
         if (!model.supportedEfforts.length && value.modelEfforts?.[id]?.length) throw new ModelAccessInputError('modelEfforts', `模型 ${id} 不支持 Effort`);
         if (selectedTiers.some(t => !model.serviceTiers?.some(s => s.id === t))) throw new ModelAccessInputError('modelServiceTiers', `模型 ${id} 不支持所选速度档位：${selectedTiers.filter(t => !model.serviceTiers?.some(s => s.id === t)).join('、')}`);
       }
@@ -663,6 +664,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
     if (!defaultModel || !value.models.includes(defaultModel)) throw new ModelAccessInputError('defaultModel', '默认模型必须在本群允许列表中');
     const defaultEfforts = efforts(defaultModel);
     const nativeDefault = catalog.find(m => m.id === defaultModel);
+    if (!options?.explicitDefaultEffort && nativeDefault && !nativeDefault.supportedEfforts.length) value.defaultEffort = undefined;
     if (nativeDefault?.supportedEfforts.length && value.defaultEffort && (!defaultEfforts.includes(value.defaultEffort) || !nativeDefault.supportedEfforts.includes(value.defaultEffort))) throw new ModelAccessInputError('defaultEffort', '默认 Effort 必须在默认模型允许列表中');
     if (nativeDefault && !nativeDefault.supportedEfforts.length && value.defaultEffort) throw new ModelAccessInputError('defaultEffort', '默认模型不支持 Effort');
     if (!nativeDefault && value.defaultEffort && !defaultEfforts.includes(value.defaultEffort)) throw new ModelAccessInputError('defaultEffort', '默认 Effort 必须在默认模型允许列表中');
@@ -762,6 +764,9 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
       sections.model.effective = {
         selection: await effectiveSelection(backendId, prefer?.model, prefer?.effort, prefer?.custom)
       };
+      if (sections.modelAccess) {
+        sections.modelAccess.effective = effectiveProjectModelAccess(data.modelAccess, peekModels(backendId) ?? []);
+      }
       sections.speed!.effective = { tier: p.serviceTier ?? 'inherit' };
       sections.speed!.apply = effect(['tier'], 'next-turn', '旧版群速度设置已停用；请在群主会话中选择速度');
       sections.judge.effective = judgeEffective(backendId, { group: storedJudge(p.judge), bot: storedJudge(cfg.preferences?.judge) });
@@ -998,9 +1003,9 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
         }
         if (proposedAccess && modelAccessPatch && 'defaultModel' in modelAccessPatch && !('defaultEffort' in modelAccessPatch) && modelAccessPatch.defaultModel !== original.modelAccess.defaultModel)
           proposedAccess.defaultEffort = undefined;
-        if (proposedAccess && modelAccessPatch && !('defaultEffort' in modelAccessPatch) && proposedAccess.defaultModel && proposedAccess.defaultEffort && !(proposedAccess.modelEfforts?.[proposedAccess.defaultModel] ?? proposedAccess.efforts).includes(proposedAccess.defaultEffort))
-          proposedAccess.defaultEffort = (proposedAccess.modelEfforts?.[proposedAccess.defaultModel] ?? proposedAccess.efforts)[0];
-        const allowedCatalog = proposedAccess ? await validateModelAccess(proposedAccess, original.modelAccess) : undefined;
+        if (proposedAccess && modelAccessPatch && !('defaultEffort' in modelAccessPatch) && proposedAccess.defaultModel && proposedAccess.defaultEffort && !configuredModelEfforts(proposedAccess, proposedAccess.defaultModel).includes(proposedAccess.defaultEffort))
+          proposedAccess.defaultEffort = configuredModelEfforts(proposedAccess, proposedAccess.defaultModel)[0];
+        const allowedCatalog = proposedAccess ? await validateModelAccess(proposedAccess, original.modelAccess, { explicitDefaultEffort: Boolean(modelAccessPatch && 'defaultEffort' in modelAccessPatch) }) : undefined;
         if (e.section === 'workspace') {
           // The project holds the workspace; the host funnels a change through the library (admin/library.ts), never this row.
           if (isProjectId(initial.projectId)) throw new SettingsInputError('这个群的工作区归项目管，请通过 daemon 修改项目的工作区');
@@ -1079,7 +1084,9 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
               }
               p.defaultModel = p.modelAccess.defaultModel ?? p.modelAccess.models[0];
               const supported = allowedCatalog?.find(m => m.id === p.defaultModel)?.supportedEfforts;
-              const allowed: ReasoningEffort[] = p.defaultModel ? p.modelAccess.modelEfforts?.[p.defaultModel] ?? p.modelAccess.efforts : p.modelAccess.efforts;
+              const allowed: ReasoningEffort[] = p.defaultModel
+                ? configuredModelEfforts(p.modelAccess, p.defaultModel)
+                : p.modelAccess.efforts;
               const valid = supported ? allowed.filter((effort: ReasoningEffort) => supported.includes(effort)) : allowed;
               p.defaultEffort = p.modelAccess.defaultEffort && valid.includes(p.modelAccess.defaultEffort) ? p.modelAccess.defaultEffort : valid[0];
               p.modelAccess.defaultModel = p.defaultModel;

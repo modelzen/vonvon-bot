@@ -125,7 +125,7 @@ export function CompactModelSelection({value, onChange, catalog, catalogControls
     const activeTierNames = tiers.filter(t => allowedTiers.includes(t.id as 'fast' | 'ultrafast')).map(t => t.name);
 
     const savedEffortsForModel = allowedEfforts(value, model.id).filter(
-      e => Boolean(value.modelEfforts?.[model.id]) || !models.some(m => m.supportedEfforts.includes(e)),
+      e => Boolean(value.modelEfforts?.[model.id]?.length) || !models.some(m => m.supportedEfforts.includes(e)),
     );
     const effortList = [...new Set([...model.supportedEfforts, ...savedEffortsForModel])];
     const showEfforts = checked && !unavailable && effortList.length > 0;

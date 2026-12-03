@@ -22,7 +22,7 @@ import {DecisionFields, providerDecisionProblem} from './DecisionFields';
 export {DecisionFields} from './DecisionFields';
 import {AnnouncedReadonlyMessages, hasReadonlyMessage, type ReadonlyMessage} from './readonly-messages';
 import {CompactModelSelection} from './CompactModelSelection';
-import {modelAccessDefault} from './model-access-draft';
+import {allowedEfforts, modelAccessDefault} from './model-access-draft';
 import {useDecisionCatalogs} from './useDecisionCatalogs';
 import './group-design-settings.css';
 import {BotAdministrators} from '../management/AdministratorsPanel';
@@ -255,7 +255,7 @@ export function modelAccessProblems(value: ModelAccess, catalog?: ModelCatalog):
   if (!value.models.length) problems.models = '至少选择一个模型。';
   else if (missing.length) problems.models = `当前目录中没有：${missing.join('、')}。请取消勾选或刷新后重试。`;
   const models = catalog.models.filter(model => value.models.includes(model.id) && !model.hidden);
-  const allowed = (id: string) => value.modelEfforts?.[id] ?? value.efforts;
+  const allowed = (id: string) => allowedEfforts(value, id);
   const unsupported = value.modelEfforts
     ? models.flatMap(model => (value.modelEfforts?.[model.id] ?? []).filter(e => !model.supportedEfforts.includes(e)).map(e => `${model.displayName} · ${e}`))
     : value.efforts.filter(e => !catalog.models.some(model => !model.hidden && model.supportedEfforts.includes(e)));

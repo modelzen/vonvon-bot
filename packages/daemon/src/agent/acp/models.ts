@@ -5,10 +5,13 @@ import { runSetupChild } from '../codex-appserver/managed-install';
 import type { ModelInfo, ReasoningEffort } from '../types';
 import { AcpClient, denyAllPermissionOutcome } from './client';
 import { acpChildEnv, fileFingerprint } from './locate';
-import type { AcpAvailableModel, AcpConfigOption, AcpConfigOptionEntry, AcpProviderSpec, AcpSessionNewResult } from './types';
+import type { AcpAvailableModel, AcpConfigOption, AcpConfigOptionEntry, AcpProviderSpec, AcpSessionNewResult, AcpSetConfigOptionResult } from './types';
 
 const DISCOVERY_TIMEOUT_MS = 25_000;
 const RETRY_DELAY_MS = 600;
+const MAX_EFFORT_PROBE_MODELS = 24;
+const EFFORT_PROBE_BUDGET_MS = 5_000;
+const EFFORT_PROBE_STEP_TIMEOUT_MS = 2_500;
 
 export interface AcpCatalogState {
   models: ModelInfo[];
@@ -362,6 +365,9 @@ export async function discoverAcpModels(
       sessionId = session?.sessionId;
       const extracted = extractAcpModels(session ?? { sessionId: '' }, spec.vendor);
       if (extracted.models.length > 0) {
+        if (sessionId && extracted.configOptionIds.model && extracted.models.length > 1) {
+          await probeAcpModelEfforts(client, sessionId, extracted.configOptionIds.model, extracted, spec.vendor);
+        }
         return extracted;
       }
       // Some servers do not populate models in session/new; try native CLI list command if configured.
@@ -415,6 +421,42 @@ export async function discoverAcpModels(
     diagnostic: sanitizeAcpError(lastError, lastStderr),
   });
   throw new AcpPublicError(publicAcpError(spec, lastError, lastStderr, 'probe'), { cause: lastError });
+}
+
+async function probeAcpModelEfforts(
+  client: AcpClient,
+  sessionId: string,
+  modelConfigId: string,
+  state: AcpCatalogState,
+  fallbackVendor?: string,
+): Promise<void> {
+  const deadline = Date.now() + EFFORT_PROBE_BUDGET_MS;
+  let probed = 0;
+  for (const model of state.models) {
+    if (model.id === state.currentModelId) continue;
+    if (probed >= MAX_EFFORT_PROBE_MODELS || Date.now() >= deadline) break;
+    probed += 1;
+    const remaining = Math.min(EFFORT_PROBE_STEP_TIMEOUT_MS, Math.max(500, deadline - Date.now()));
+    try {
+      const reply = await client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {
+        sessionId,
+        configId: modelConfigId,
+        value: model.id,
+      }, remaining);
+      if (!reply?.configOptions?.length) continue;
+      const next = extractAcpModels({ configOptions: reply.configOptions }, fallbackVendor);
+      if (next.currentModelId && next.currentModelId !== model.id) continue;
+      const efforts = next.supportedEfforts ?? [];
+      model.supportedEfforts = [...efforts];
+      if (efforts.length > 0) {
+        model.defaultEffort = next.currentThoughtLevel && efforts.includes(next.currentThoughtLevel)
+          ? next.currentThoughtLevel
+          : (efforts.includes('medium') ? 'medium' : efforts[0]!);
+      }
+    } catch {
+      // Best-effort per model: keep already extracted metadata if a server rejects switching during discovery.
+    }
+  }
 }
 
 async function probeCliModels(spec: AcpProviderSpec, bin: string, cwd: string): Promise<ModelInfo[]> {

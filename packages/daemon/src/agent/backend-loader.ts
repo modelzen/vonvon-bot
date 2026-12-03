@@ -3,6 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { paths } from '../config/paths';
+import { resolveAcpBinary } from './acp/locate';
+import { acpSpecById } from './acp/presets';
 import type { BackendCatalogEntry } from './catalog';
 
 /**
@@ -117,15 +119,19 @@ export function isBackendBinInstalled(binName: string): boolean {
 }
 
 /**
- * 一条 npm 管理的后端是否已装（catalog/doctor/detect 的统一判定，按 dep 形态分派）：
+ * 一条后端是否已就绪/已装（catalog/picker/创建校验的统一判定，按 dep 形态分派）：
  *   bin 类（dep.binName）—— 查 node_modules/.bin（被 spawn 的可执行）。
  *   库类（仅 dep.pkg）—— 查 require.resolve（被 import 的库）。
- *   external-cli（codex）—— 不归此判（走 PATH，由 doctor/locate 负责）→ false。
+ *   external-cli（ACP CLI）—— 同步解析本机可执行路径（显式配置 / env / PATH / nvm）；
+ *     默认基线 codex 仍由调用方以 DEFAULT_BACKEND_ID 放行，不归此判。
  * 绝不抛错。
  */
 export function isBackendEntryInstalled(entry: BackendCatalogEntry): boolean {
   const { kind, binName, pkg } = entry.dep;
-  if (kind === 'external-cli') return false;
+  if (kind === 'external-cli') {
+    const spec = acpSpecById(entry.id);
+    return spec ? resolveAcpBinary(spec).executable !== null : false;
+  }
   if (binName) return isBackendBinInstalled(binName);
   return pkg ? isBackendDepInstalled(pkg) : false;
 }
