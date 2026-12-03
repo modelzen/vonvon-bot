@@ -55,7 +55,7 @@ export async function verifyPackagedProvider(listen, home, fixture) {
     pending.set(id, value => {clearTimeout(timer);value.type==='error'?reject(new Error(value.message)):resolve(value.payload);});
     socket.send(JSON.stringify({type:'request',id,method:'collaboration',payload:{action:'providerModels',backend:'codex-appserver',...(refresh?{refresh:true}:{})}}));
   });
-  const expected = id => [{id,displayName:'Native model',description:'Fixture',hidden:false,isDefault:true,supportedEfforts:['low','high'],defaultEffort:'high'}];
+  const expected = id => [{id,displayName:'Native model',description:'Fixture',vendor:'OpenAI',hidden:false,isDefault:true,supportedEfforts:['low','high'],defaultEffort:'high'}];
   const calls = async () => (await readFile(fixture.callsFile,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
   try {
     await ready;
