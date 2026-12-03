@@ -41,15 +41,15 @@ export const antigravityTable: PermissionTable = {
   tiers: env => {
     const rows = permissionTiers(env, {
       qa: 'Antigravity：Default（default 模式，命令在沙箱里）',
-      write: 'Antigravity：Auto（auto 模式，编辑与安全命令在沙箱里）',
+      write: 'Antigravity：Accept Edits（accept-edits 模式，命令在沙箱里）',
       full: 'Antigravity：Bypass permissions（跳过权限检查）',
     });
-    rows[0].summary = '能看工作区，文件修改与需确认的命令都会被拒绝。';
-    rows[1].summary = '工作区内编辑与安全命令自动执行，工作区外写入与高风险操作会被拦住。';
+    rows[0].summary = '能看工作区，文件修改与需确认的命令都会被拒绝（不限制联网）。';
+    rows[1].summary = '能改工作区里的文件；工作区外写入和需确认的终端命令会被拒绝。';
     return rows;
   },
   strength: () =>
-    '只读（default）下文件修改与命令执行会被拒绝；工作区可写（auto + --sandbox）下工作区内编辑与安全命令自动执行，工作区外写入与高风险操作会被拦截。注意：Antigravity 终端沙箱不限制联网，也不隔离工作区外当前系统账号可读的文件。',
+    '只读（default）下文件修改与需确认命令会被拒绝；工作区可写（accept-edits + --sandbox）下仅自动允许工作区内文件编辑，工作区外文件写入与需确认的终端命令会被拒绝。注意：Antigravity 终端沙箱不限制联网，也不隔离工作区外当前系统账号可读的文件。',
   fields: () => [
     {
       key: 'mode',
@@ -58,8 +58,8 @@ export const antigravityTable: PermissionTable = {
       kind: 'choice',
       choices: [
         { value: 'default', label: MODE_NAMES.default, native: 'default', hint: '需要确认的编辑和命令在群里没人确认，一律拒绝。' },
-        { value: 'accept-edits', label: MODE_NAMES['accept-edits'], native: 'accept-edits', hint: '仅自动允许工作区内文件编辑，工作区外写入和终端命令一律拒绝。' },
-        { value: 'auto', label: MODE_NAMES.auto, native: 'auto', hint: '自动允许工作区编辑和安全命令，越界写入与不可逆操作会被拦截。' },
+        { value: 'accept-edits', label: MODE_NAMES['accept-edits'], native: 'accept-edits', hint: '仅自动允许工作区内文件编辑，工作区外写入和需确认的终端命令一律拒绝。' },
+        { value: 'auto', label: MODE_NAMES.auto, native: 'auto', hint: '由 Antigravity 分类器自动判断是否放行编辑与命令，可能会放行工作区外文件写入。' },
         { value: 'plan', label: MODE_NAMES.plan, native: 'plan', hint: '只读规划，不修改工作区文件。' },
         { value: 'bypass', label: MODE_NAMES.bypass, native: 'bypass', hint: '完全放开，不启用终端沙箱。' },
       ],
@@ -75,7 +75,7 @@ export const antigravityTable: PermissionTable = {
   ],
   expand: tier => {
     if (tier === 'qa') return { mode: 'default', sandbox: true };
-    if (tier === 'write') return { mode: 'auto', sandbox: true };
+    if (tier === 'write') return { mode: 'accept-edits', sandbox: true };
     return { mode: 'bypass', sandbox: false };
   },
   parseCustom: parseAntigravityNative,
@@ -83,7 +83,7 @@ export const antigravityTable: PermissionTable = {
     const value = parseAntigravityNative(settings);
     if (value.mode === 'bypass' && !value.sandbox) return 'full';
     if (value.mode === 'default' && value.sandbox) return 'qa';
-    if (value.mode === 'auto' && value.sandbox) return 'write';
+    if (value.mode === 'accept-edits' && value.sandbox) return 'write';
     return undefined;
   },
   effect(settings) {

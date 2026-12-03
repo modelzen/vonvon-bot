@@ -1,7 +1,7 @@
 import type { BotSettingsEdit, SettingsAction, SettingsSave, SettingsActionResult, HostSettings } from './settings-types';
 import { backendIds } from '../agent';
 import { AdminWriteError } from './write-error';
-import { permissionTable, tableEnv, tierInfo, TIER_NETWORK } from '../agent/permission';
+import { permissionTable, tableEnv, tierEffect, tierInfo } from '../agent/permission';
 import { groupBackendId, groupPermission } from '../config/execution';
 import type { AgentBackend, BackendProbe, PermissionMode, ReasoningEffort } from '../agent/types';
 import { tierLabel, type BackendProbeRow } from '../card/dm-cards';
@@ -222,7 +222,7 @@ export async function performBackendSwitch(opts: {
     if (groupBackendId(latest) !== opts.target) {
       const mode = groupPermission(latest).tier;
       latest.mode = mode;
-      latest.network = TIER_NETWORK[mode];
+      latest.network = tierEffect(permissionTable(opts.target), mode).network;
       delete latest.custom;
     }
     latest.backend = opts.target;
@@ -255,7 +255,7 @@ export async function performSetPermissionMode(opts: {
   const mode = opts.mode;
   await mutateProject(opts.projectName, latest => {
     latest.mode = mode;
-    latest.network = TIER_NETWORK[mode];
+    latest.network = tierEffect(permissionTable(backend), mode).network;
     delete latest.custom;
   });
   await opts.evictLiveSessionsForChat(p.chatId);

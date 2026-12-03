@@ -17,6 +17,7 @@ export interface AcpCatalogState {
     thoughtLevel?: string;
     mode?: string;
   };
+  currentMode?: string;
   currentModelId?: string;
   supportedEfforts?: ReasoningEffort[];
   currentThoughtLevel?: ReasoningEffort;
@@ -178,6 +179,7 @@ export function extractAcpModels(
   const modelOpt = findConfigOption(session.configOptions, 'model', ['model', 'models']);
   const thoughtOpt = findConfigOption(session.configOptions, 'thought_level', ['thought_level', 'reasoning_effort', 'effort', 'thinking']);
   const modeOpt = findConfigOption(session.configOptions, 'mode', ['mode']);
+  const currentMode = modeOpt?.currentValue?.trim() || undefined;
 
   const flattenedEfforts = flattenConfigOptions(thoughtOpt?.options);
   const supportedEfforts = flattenedEfforts
@@ -250,6 +252,7 @@ export function extractAcpModels(
       ...(thoughtOpt?.id ? { thoughtLevel: thoughtOpt.id } : {}),
       ...(modeOpt?.id ? { mode: modeOpt.id } : {}),
     },
+    ...(currentMode ? { currentMode } : {}),
     ...(activeModelId ? { currentModelId: activeModelId } : {}),
     supportedEfforts,
     ...(currentThoughtLevel ? { currentThoughtLevel } : {}),

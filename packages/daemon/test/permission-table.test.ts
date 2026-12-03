@@ -8,10 +8,12 @@ import {
 const mac = { platform: 'darwin' } as const;
 const codex = permissionTable('codex-appserver');
 const claude = permissionTable('claude-agent');
+const antigravity = permissionTable('antigravity-acp');
+const dsh = permissionTable('dsh-acp');
 const generic = permissionTable('fixture-provider');
 
 describe('provider 权限表', () => {
-  it.each([codex, claude])('$backend 高级字段有中文名，一档展开可解析并折叠回原档', table => {
+  it.each([codex, claude, antigravity, dsh])('$backend 高级字段有中文名，一档展开可解析并折叠回原档', table => {
     for (const tier of ['qa', 'write', 'full'] as const) {
       expect(table.parseCustom(table.expand(tier))).toEqual(table.expand(tier));
       expect(table.matchTier(table.expand(tier))).toBe(tier);

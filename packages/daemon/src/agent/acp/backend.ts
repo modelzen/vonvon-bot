@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { log } from '../../core/logger';
 import { antigravityTable, parseAntigravityNative } from '../permission/antigravity';
-import { dshTable, parseDshNative } from '../permission/dsh';
+import { dshTable, parseDshNative, type DshNative } from '../permission/dsh';
 import type {
   AgentBackend,
   AgentCapabilities,
@@ -57,6 +57,44 @@ const modelCaches = new Map<string, ModelCacheEntry>();
 const loginCaches = new Map<string, { key: string; value: BackendLogin; observedAt: number }>();
 
 const LOGIN_CACHE_TTL_MS = 60_000;
+
+export interface DshCordisPatchEntry {
+  id: string;
+  name: string;
+  config?: Record<string, unknown>;
+  disabled?: boolean;
+}
+
+/** Build a valid Cordis top-level YAML/JSON list patch file for DeepSeek Harness (`--patch`). */
+export function buildDshPermissionPatchEntries(resolved: DshNative): DshCordisPatchEntry[] {
+  const approvalPolicy = resolved.sandbox === 'danger-full-access' ? 'never' : 'ask';
+  return [
+    {
+      id: 'sandbox-policy',
+      name: '@deepseek-ai/dsh-sandbox-policy',
+      config: { mode: resolved.sandbox },
+    },
+    {
+      id: 'approval',
+      name: '@deepseek-ai/dsh-user-approval',
+      config: { policy: approvalPolicy },
+    },
+    {
+      id: 'permission',
+      name: '@deepseek-ai/dsh-permission-presets',
+      disabled: true,
+    },
+    {
+      id: 'tool-web',
+      name: '@deepseek-ai/dsh-tool-web',
+      disabled: !resolved.webTools,
+    },
+  ];
+}
+
+export function buildDshPermissionPatch(resolved: DshNative): string {
+  return `${JSON.stringify(buildDshPermissionPatchEntries(resolved), null, 2)}\n`;
+}
 
 export interface AcpBackendDeps {
   resolveBinary?: () => AcpBinaryResolution;
@@ -307,17 +345,7 @@ export class AcpAgentBackend implements AgentBackend {
       };
       try {
         const patchPath = join(scratchDir, 'permission.patch.yml');
-        const approvalPolicy = resolved.sandbox === 'danger-full-access' ? 'never' : 'ask';
-        const patchYaml = [
-          'services:',
-          '  sandbox-policy:',
-          `    mode: ${resolved.sandbox}`,
-          '  approval:',
-          `    policy: ${approvalPolicy}`,
-          '  permission:',
-          '    disabled: true',
-          '',
-        ].join('\n');
+        const patchYaml = buildDshPermissionPatch(resolved);
         await writeFile(patchPath, patchYaml, { encoding: 'utf8', mode: 0o600 });
         return {
           args: [...this.spec.acpArgs, '--patch', patchPath],
@@ -554,15 +582,18 @@ export class AcpAgentBackend implements AgentBackend {
             configId: effectiveConfigIds.mode,
             value: desiredMode,
           }, 10_000);
-          if (reply?.configOptions?.length) {
-            const refreshed = extractAcpModels({ configOptions: reply.configOptions }, this.spec.vendor);
-            effectiveConfigIds = {
-              ...(refreshed.configOptionIds.model ?? effectiveConfigIds.model ? { model: refreshed.configOptionIds.model ?? effectiveConfigIds.model } : {}),
-              ...(refreshed.configOptionIds.thoughtLevel ?? effectiveConfigIds.thoughtLevel ? { thoughtLevel: refreshed.configOptionIds.thoughtLevel ?? effectiveConfigIds.thoughtLevel } : {}),
-              ...(refreshed.configOptionIds.mode ?? effectiveConfigIds.mode ? { mode: refreshed.configOptionIds.mode ?? effectiveConfigIds.mode } : {}),
-            };
-            if (refreshed.supportedEfforts?.length) supportedEfforts = refreshed.supportedEfforts;
+          const refreshed = reply?.configOptions?.length
+            ? extractAcpModels({ configOptions: reply.configOptions }, this.spec.vendor)
+            : undefined;
+          if (refreshed?.currentMode !== desiredMode) {
+            throw new Error(`mode mismatch: expected ${desiredMode}, got ${refreshed?.currentMode ?? 'unset'}`);
           }
+          effectiveConfigIds = {
+            ...(refreshed.configOptionIds.model ?? effectiveConfigIds.model ? { model: refreshed.configOptionIds.model ?? effectiveConfigIds.model } : {}),
+            ...(refreshed.configOptionIds.thoughtLevel ?? effectiveConfigIds.thoughtLevel ? { thoughtLevel: refreshed.configOptionIds.thoughtLevel ?? effectiveConfigIds.thoughtLevel } : {}),
+            ...(refreshed.configOptionIds.mode ?? effectiveConfigIds.mode ? { mode: refreshed.configOptionIds.mode ?? effectiveConfigIds.mode } : {}),
+          };
+          if (refreshed.supportedEfforts?.length) supportedEfforts = refreshed.supportedEfforts;
         } else {
           await client.request('session/set_mode', {
             sessionId,

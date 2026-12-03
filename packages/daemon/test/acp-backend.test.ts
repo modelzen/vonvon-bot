@@ -250,8 +250,53 @@ rl.on('line', (line) => {
     return send({ jsonrpc: '2.0', id: msg.id, result: {} });
   }
   if (msg.method === 'session/set_config_option') {
-    if (process.env.MOCK_ACP_FAIL_SET_MODE === '1' && msg.params?.configId === 'mode') {
-      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'mode switch unsupported' } });
+    if (msg.params?.configId === 'mode') {
+      if (process.env.MOCK_ACP_FAIL_SET_MODE === '1') {
+        return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'mode switch unsupported' } });
+      }
+      if (process.env.MOCK_ACP_EMPTY_SET_MODE === '1') {
+        return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+      }
+      const echoedMode = process.env.MOCK_ACP_MISMATCH_SET_MODE === '1' ? 'default' : msg.params.value;
+      return send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          configOptions: [
+            {
+              id: 'mode',
+              category: 'mode',
+              currentValue: echoedMode,
+              options: [
+                { value: 'default', name: 'Default' },
+                { value: 'accept-edits', name: 'Accept Edits' },
+                { value: 'auto', name: 'Auto' },
+                { value: 'plan', name: 'Plan' },
+              ],
+            },
+            {
+              id: 'model',
+              category: 'model',
+              currentValue: 'gemini-4-neon',
+              options: [
+                { value: 'gemini-4-neon', name: 'Gemini 4 Neon', description: 'Flagship' },
+                { value: 'gemini-4-flash', name: 'Gemini 4 Flash', description: 'Fast' },
+              ],
+            },
+            {
+              id: 'thought_level',
+              category: 'thought_level',
+              currentValue: 'high',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'medium', name: 'Medium' },
+                { value: 'high', name: 'High' },
+                { value: 'xhigh', name: 'Extra High' },
+              ],
+            },
+          ],
+        },
+      });
     }
     if (process.env.MOCK_ACP_DYNAMIC_EFFORT === '1' && msg.params?.configId === 'model') {
       const nextModel = msg.params.value;
@@ -413,6 +458,8 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
     delete process.env.MOCK_ACP_ALLOW_ALWAYS_ONLY;
     delete process.env.MOCK_ACP_VERSION_STDOUT;
     delete process.env.MOCK_ACP_FAIL_SET_MODE;
+    delete process.env.MOCK_ACP_MISMATCH_SET_MODE;
+    delete process.env.MOCK_ACP_EMPTY_SET_MODE;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -460,7 +507,8 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
     expect(antigravityTable.matchTier(antigravityTable.expand('qa'))).toBe('qa');
     expect(antigravityTable.matchTier(antigravityTable.expand('write'))).toBe('write');
     expect(antigravityTable.matchTier(antigravityTable.expand('full'))).toBe('full');
-    expect(antigravityTable.matchTier({ mode: 'accept-edits', sandbox: true })).toBeUndefined();
+    expect(antigravityTable.expand('write')).toEqual({ mode: 'accept-edits', sandbox: true });
+    expect(antigravityTable.matchTier({ mode: 'auto', sandbox: true })).toBeUndefined();
     expect(antigravityTable.effect({ mode: 'accept-edits', sandbox: true })).toEqual({ mode: 'write', network: true });
     expect(antigravityTable.effect({ mode: 'plan', sandbox: true })).toEqual({ mode: 'qa', network: true });
     expect(() => parseAntigravityNative({ mode: 'invalid' })).toThrow(/Antigravity 高级设置无效/);
@@ -482,7 +530,7 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
       await qaThread.close();
     }
 
-    // 2. write tier -> --sandbox + mode=auto + denyAllPermissionOutcome
+    // 2. write tier -> --sandbox + mode=accept-edits + denyAllPermissionOutcome
     writeFileSync(logFile, '');
     const writeThread = await backend.startThread({ cwd: dir, mode: 'write' });
     try {
@@ -492,22 +540,22 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
       const modeCall = logs
         .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
         .find(m => m?.method === 'session/set_config_option' && m.params?.configId === 'mode');
-      expect(modeCall?.params?.value).toBe('auto');
+      expect(modeCall?.params?.value).toBe('accept-edits');
       expect(logs.find(e => e.permissionAnswer)?.permissionAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
     } finally {
       await writeThread.close();
     }
 
-    // 3. custom native (accept-edits, sandbox: false) -> no --sandbox + mode=accept-edits + denyAll
+    // 3. custom native (auto, sandbox: false) -> no --sandbox + mode=auto + denyAll
     writeFileSync(logFile, '');
-    const customThread = await backend.startThread({ cwd: dir, mode: 'write', native: { mode: 'accept-edits', sandbox: false } });
+    const customThread = await backend.startThread({ cwd: dir, mode: 'write', native: { mode: 'auto', sandbox: false } });
     try {
       const logs = readLog();
       expect(logs.every(e => JSON.stringify(e.argv) === JSON.stringify(['acp']))).toBe(true);
       const modeCall = logs
         .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
         .find(m => m?.method === 'session/set_config_option' && m.params?.configId === 'mode');
-      expect(modeCall?.params?.value).toBe('accept-edits');
+      expect(modeCall?.params?.value).toBe('auto');
     } finally {
       await customThread.close();
     }
@@ -531,9 +579,18 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
       await fullThread.close();
     }
 
-    // 5. Fail-closed if setting restricted mode fails
+    // 5. Fail-closed if setting restricted mode fails, returns mismatched currentValue, or omits configOptions
     process.env.MOCK_ACP_FAIL_SET_MODE = '1';
     await expect(backend.startThread({ cwd: dir, mode: 'qa' })).rejects.toThrow(/无法应用权限模式「default」/);
+    delete process.env.MOCK_ACP_FAIL_SET_MODE;
+
+    process.env.MOCK_ACP_MISMATCH_SET_MODE = '1';
+    await expect(backend.startThread({ cwd: dir, mode: 'write' })).rejects.toThrow(/无法应用权限模式「accept-edits」/);
+    delete process.env.MOCK_ACP_MISMATCH_SET_MODE;
+
+    process.env.MOCK_ACP_EMPTY_SET_MODE = '1';
+    await expect(backend.startThread({ cwd: dir, mode: 'write' })).rejects.toThrow(/无法应用权限模式「accept-edits」/);
+    delete process.env.MOCK_ACP_EMPTY_SET_MODE;
 
     // 6. Full-only custom spec still fails closed for qa/write
     const fullOnlyBackend = new AcpAgentBackend(CLI_FALLBACK_SPEC, {
@@ -876,16 +933,19 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
       expect(listLogs.length).toBeGreaterThan(0);
       expect(listLogs.every(entry => entry.dshPermissionMode === null)).toBe(true);
 
-      // DSH permission table maps qa/write/full cleanly and rejects unknown fields.
+      // DSH permission table maps qa/write/full cleanly, exposes webTools native custom switch, and rejects unknown fields.
       expect(backend.supportedModes).toEqual(['qa', 'write', 'full']);
       expect(backend.fullAccessOnly()).toBeUndefined();
       expect(permissionTable('dsh-acp')).toBe(dshTable);
       expect(dshTable.matchTier(dshTable.expand('qa'))).toBe('qa');
       expect(dshTable.matchTier(dshTable.expand('write'))).toBe('write');
       expect(dshTable.matchTier(dshTable.expand('full'))).toBe('full');
+      expect(dshTable.matchTier({ sandbox: 'workspace-write', webTools: false })).toBeUndefined();
+      expect(dshTable.describe({ sandbox: 'workspace-write', webTools: false })).toContain('内置联网工具：关');
+      expect(parseDshNative({ sandbox: 'read-only' })).toEqual({ sandbox: 'read-only', webTools: true });
       expect(() => parseDshNative({ sandbox: 'invalid' })).toThrow(/DeepSeek Harness 高级设置无效/);
 
-      // qa (read-only) & write (workspace-write) pass --patch disabling permission presets + matching DSH_PERMISSION_MODE + denyAll, and clean up scratch dir on close.
+      // qa (read-only) & write (workspace-write) pass valid Cordis YAML-list --patch disabling permission presets + matching DSH_PERMISSION_MODE + denyAll, and clean up scratch dir on close.
       for (const [tier, expectedSandbox] of [['qa', 'read-only'], ['write', 'workspace-write']] as const) {
         writeFileSync(logFile, '');
         const restricted = await backend.startThread({ cwd: dir, mode: tier });
@@ -898,10 +958,14 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
           expect(patchPath).toContain('permission.patch.yml');
           expect(logs.every(entry => JSON.stringify(entry.argv) === JSON.stringify(['--profile', 'acp', '--patch', patchPath]))).toBe(true);
           expect(logs.every(entry => entry.dshPermissionMode === expectedSandbox)).toBe(true);
-          const patchYaml = String(logs[0]?.patchContent ?? '');
-          expect(patchYaml).toContain(`mode: ${expectedSandbox}`);
-          expect(patchYaml).toContain('policy: ask');
-          expect(patchYaml).toContain('disabled: true');
+          const parsedPatch = JSON.parse(String(logs[0]?.patchContent ?? '')) as Array<Record<string, unknown>>;
+          expect(Array.isArray(parsedPatch)).toBe(true);
+          expect(parsedPatch).toEqual([
+            { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', config: { mode: expectedSandbox } },
+            { id: 'approval', name: '@deepseek-ai/dsh-user-approval', config: { policy: 'ask' } },
+            { id: 'permission', name: '@deepseek-ai/dsh-permission-presets', disabled: true },
+            { id: 'tool-web', name: '@deepseek-ai/dsh-tool-web', disabled: false },
+          ]);
           expect(logs.find(e => e.permissionAnswer)?.permissionAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
         } finally {
           await restricted.close();
@@ -909,7 +973,23 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
         expect(existsSync(dirname(patchPath))).toBe(false);
       }
 
-      // Full-access interactive chat sessions (startThread & resumeThread) pass --patch (danger-full-access + approval: never),
+      // Custom native DSH setting (webTools: false) disables @deepseek-ai/dsh-tool-web in the Cordis patch list.
+      writeFileSync(logFile, '');
+      const customWebOff = await backend.startThread({ cwd: dir, mode: 'write', native: { sandbox: 'workspace-write', webTools: false } });
+      try {
+        const logs = readLog();
+        const parsedPatch = JSON.parse(String(logs[0]?.patchContent ?? '')) as Array<Record<string, unknown>>;
+        expect(parsedPatch).toEqual([
+          { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', config: { mode: 'workspace-write' } },
+          { id: 'approval', name: '@deepseek-ai/dsh-user-approval', config: { policy: 'ask' } },
+          { id: 'permission', name: '@deepseek-ai/dsh-permission-presets', disabled: true },
+          { id: 'tool-web', name: '@deepseek-ai/dsh-tool-web', disabled: true },
+        ]);
+      } finally {
+        await customWebOff.close();
+      }
+
+      // Full-access interactive chat sessions (startThread & resumeThread) pass valid Cordis list --patch (danger-full-access + approval: never),
       // DSH_PERMISSION_MODE=danger-full-access, allow_once, round-trip opaque JSON tuple model IDs verbatim, and clean up scratch dirs.
       writeFileSync(logFile, '');
       const started = await backend.startThread({
@@ -927,8 +1007,12 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
       expect(existsSync(dirname(fullPatchPath))).toBe(false);
       expect(startLogs.every(entry => JSON.stringify(entry.argv) === JSON.stringify(['--profile', 'acp', '--patch', fullPatchPath]))).toBe(true);
       expect(startLogs.every(entry => entry.dshPermissionMode === 'danger-full-access')).toBe(true);
-      expect(String(startLogs[0]?.patchContent ?? '')).toContain('mode: danger-full-access');
-      expect(String(startLogs[0]?.patchContent ?? '')).toContain('policy: never');
+      expect(JSON.parse(String(startLogs[0]?.patchContent ?? ''))).toEqual([
+        { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', config: { mode: 'danger-full-access' } },
+        { id: 'approval', name: '@deepseek-ai/dsh-user-approval', config: { policy: 'never' } },
+        { id: 'permission', name: '@deepseek-ai/dsh-permission-presets', disabled: true },
+        { id: 'tool-web', name: '@deepseek-ai/dsh-tool-web', disabled: false },
+      ]);
       expect(startLogs.find(e => e.permissionAnswer)?.permissionAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
       const setCalls = startLogs
         .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
