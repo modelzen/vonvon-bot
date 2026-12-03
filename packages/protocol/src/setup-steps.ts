@@ -15,7 +15,7 @@ export type StepAction =
   | {kind: 'serviceSkip'; label: string}
   | {kind: 'serviceRecheck'; label: string};
 export type SetupStep = {
-  id: 'credentials' | 'scopes' | 'connection' | 'event' | 'callback' | 'publish' | 'codex' | 'claude' | 'service' | 'codex-linux' | 'claude-sandbox';
+  id: 'credentials' | 'scopes' | 'connection' | 'event' | 'callback' | 'publish' | 'codex' | 'claude' | 'antigravity' | 'dsh' | 'service' | 'codex-linux' | 'claude-sandbox';
   title: string; status: string; tone: StepTone; done: boolean;
   detail?: string | undefined; items?: readonly string[] | undefined; actions: readonly StepAction[];
   /** Shown under the step without changing its tone or `done`: optional settings whose absence breaks a later flow. */
@@ -128,13 +128,33 @@ export function remoteStepsDone(status: AdminSetupStatus | undefined): boolean {
 }
 
 export type ToolSteps = {steps: SetupStep[]; ready: boolean};
-/** Codex or Claude: either one installed, signed in and new enough is enough. `claudeChecking`: the page is asking
- * for the Claude login (or about to), so an unknown answer reads 检查中; `vonvon bot status` leaves it out. */
+/** Any ready built-in Provider (Codex, Claude, or an installed ACP provider such as Antigravity / DeepSeek Harness)
+ * satisfies setup. `claudeChecking`: the page is asking for the Claude login (or about to), so an unknown answer reads
+ * 检查中; `vonvon bot status` leaves it out. */
 export function toolSteps(tools: readonly ToolState[], opts: {claudeChecking?: boolean} = {}): ToolSteps {
   const codex = tools.find(tool => tool.tool === 'codex');
   const claude = tools.find(tool => tool.tool === 'claude');
-  const steps = [codexStep(codex), claudeStep(claude, opts.claudeChecking)];
+  const acpSteps = (['antigravity', 'dsh'] as const)
+    .map(id => tools.find(tool => tool.tool === id))
+    .filter((tool): tool is ToolState => Boolean(tool && tool.installation !== 'missing'))
+    .map(acpToolStep);
+  const steps = [codexStep(codex), claudeStep(claude, opts.claudeChecking), ...acpSteps];
   return {steps, ready: steps.some(step => step.done)};
+}
+
+function acpToolStep(tool: ToolState): SetupStep {
+  const title = tool.tool === 'antigravity' ? 'Antigravity' : tool.tool === 'dsh' ? 'DeepSeek Harness' : tool.tool;
+  const base = {id: tool.tool, title};
+  const version = tool.version ? ` · ${tool.version}` : '';
+  if (tool.installation === 'unknown') return {...base, status: '无法确认', tone: 'neutral', done: false, detail: tool.message, actions: [{kind: 'environment', label: '去本机环境'}]};
+  const compatibility = tool.compatibility;
+  if (compatibility?.status === 'tooOld') return {...base, status: `版本太旧${version}`, tone: 'warning', done: false, detail: `最低要 ${compatibility.minimum}，请在本机环境更新。`, actions: [{kind: 'environment', label: '去本机环境'}]};
+  if (tool.authentication === 'signedOut') {
+    const cmd = tool.command ?? (tool.tool === 'antigravity' ? 'agy acp --login' : 'dsh web');
+    return {...base, status: `没配置好${version}`, tone: 'warning', done: false, detail: tool.message ?? `在终端运行 ${cmd} 完成配置，然后重新检测。`, actions: [{kind: 'environment', label: '查看本机环境'}]};
+  }
+  if (tool.authentication === 'unknown') return {...base, status: `无法确认配置${version}`, tone: 'neutral', done: false, detail: tool.message, actions: [{kind: 'environment', label: '去本机环境'}]};
+  return {...base, status: `可用${version}`, tone: 'success', done: true, actions: []};
 }
 
 function codexStep(tool: ToolState | undefined): SetupStep {

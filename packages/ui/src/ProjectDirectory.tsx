@@ -1,6 +1,7 @@
 import {Bot, ChevronRight, ChevronsDownUp, ChevronsUpDown, FolderKanban, Plus, Search, X} from 'lucide-react';
 import {backendLabel, type Agent, type DesktopSnapshot, type Membership, type MembershipId, type ProjectId} from '@vonvon/protocol';
 import {AgentAvatar} from './AgentAvatar';
+import {ProviderIcon} from './settings/ProviderBadge';
 import './group-directory.css';
 
 type Status = {label: string; tone: 'warning' | 'neutral' | 'success'};
@@ -81,10 +82,9 @@ export function ProjectDirectory({snapshot, state, onStateChange, statusFor, onP
                 const groupName = nameOf(member);
                 const status: Status = member.stale ? {label: '状态过期', tone: 'warning'} : agent ? statusFor(agent) : {label: 'Bot 暂不可用', tone: 'warning'};
                 const provider = backendLabel(member.backend);
-                const icon = member.backend === 'codex-appserver' ? './agent-icons/codex-light.png' : member.backend === 'claude-agent' ? './agent-icons/claude-code.svg' : undefined;
                 return <li key={member.id}><button type="button" className="group-directory-bot" aria-label={`设置 ${groupName} 中的 ${agent?.name ?? member.agentId}`} disabled={!agent} onClick={() => onMembership(member.id)}>
                   <span className="group-directory-bot-identity">{agent ? <AgentAvatar agent={agent}/> : <span className="collaboration-avatar agent"><Bot size={15}/></span>}<strong title={`${groupName} · ${agent?.name ?? member.agentId}`}>{groupName} · {agent?.name ?? member.agentId}</strong>{status.tone !== 'success' && <span className="group-directory-status" data-tone={status.tone}>{status.label}</span>}</span>
-                  <span className="group-directory-provider" title={provider === member.backend ? `${provider}（暂不支持修改）` : provider}>{icon && <img src={icon} alt=""/>}{provider === member.backend ? `${provider}（暂不支持修改）` : provider}</span>
+                  <span className="group-directory-provider" title={provider === member.backend ? `${provider}（暂不支持修改）` : provider}><ProviderIcon provider={member.backend} size={12}/>{provider === member.backend ? `${provider}（暂不支持修改）` : provider}</span>
                   <span className="group-directory-mode">{{threads: '多会话', shared: '单会话', smart: '智能'}[member.conversation]}</span>
                   <span className="group-directory-trailing"><ChevronRight size={13} aria-hidden="true"/></span>
                 </button></li>;

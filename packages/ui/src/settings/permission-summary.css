@@ -16,6 +16,7 @@
 .permission-custom-fields .ss-row + .ss-row::before { left: 0; right: 0; }
 .permission-custom-fields .ss-row__trailing { justify-content: flex-start; width: 100%; min-width: 0; }
 .permission-custom-fields .ss-row__trailing > .setting-choices, .permission-custom-fields .settings-field { width: 100%; min-width: 0; }
+.permission-custom-fields .setting-choices--stacked > .setting-choice > span { padding: 10px 14px; }
 .permission-custom-fields .ss-row:has(.settings-row-switch) { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .permission-custom-fields .ss-row:has(.settings-row-switch) .ss-row__trailing { width: auto; }
 @media (max-width: 440px) {

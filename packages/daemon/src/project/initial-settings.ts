@@ -1,4 +1,4 @@
-import {DEFAULT_SMART_RULES, decisionEndpointProblem, groupDecisionSchema, type GroupDecision} from '@vonvon/protocol';
+import {DEFAULT_SMART_RULES, backendLabel, decisionEndpointProblem, groupDecisionSchema, type GroupDecision} from '@vonvon/protocol';
 import {createBackend} from '../agent';
 import type {AgentBackend, ModelInfo} from '../agent/types';
 import {resolveProjectModelAccess} from '../config/execution';
@@ -6,7 +6,7 @@ import {getSecret} from '../config/keystore';
 import {decisionProvider} from '../judge/decision';
 import {parseModelId} from '../agent/model-id';
 import {defaultJudgeProvider, defaultProviderChoice, readJudgeModels, type JudgeProvider} from '../judge/global-models';
-import {defaultJudgeModel} from '../judge/model';
+import {defaultJudgeModel, isJudgeCapableBackend} from '../judge/model';
 import type {JudgeSelectionStored} from '../judge/types';
 import {API_KEY_SHAPE} from '@vonvon/protocol';
 import type {Project, SessionMode} from './registry';
@@ -14,7 +14,7 @@ import type {Project, SessionMode} from './registry';
 type InitialSettings = Pick<Project,'modelAccess'|'profile'|'skills'|'presentation'|'smartRules'|'judge'>;
 type Dependencies = {backendFor?: (id:string)=>Pick<AgentBackend,'listModels'|'peekModels'> & Partial<Pick<AgentBackend,'doctor'|'loginStatus'>>; readKey?: typeof getSecret; readJudgeModels?: typeof readJudgeModels};
 
-type ConcreteJudge = Extract<JudgeSelectionStored, {kind:'decision'}> | (Extract<JudgeSelectionStored, {kind:'llm'}> & {backend:'codex-appserver'|'claude-agent'});
+type ConcreteJudge = Extract<JudgeSelectionStored, {kind:'decision'}> | Extract<JudgeSelectionStored, {kind:'llm'}>;
 
 /** New decision choices require a readable, header-safe key and, for custom services, a shared endpoint. */
 export async function requireDecisionKey(providerId:string, read:typeof getSecret=getSecret, readModels:typeof readJudgeModels=readJudgeModels):Promise<void> {
@@ -41,7 +41,7 @@ export async function snapshotProviderJudge(providerId:JudgeProvider,deps:Depend
     if (validate) await requireDecisionKey(providerId,deps.readKey,async()=>stored);
     return {kind:'decision',provider:providerId,model:model.id};
   }
-  if (providerId!=='codex-appserver'&&providerId!=='claude-agent') throw new Error('不支持这个决策模型 Provider。');
+  if (!isJudgeCapableBackend(providerId)) throw new Error('不支持这个决策模型 Provider。');
   const backend=(deps.backendFor??createBackend)(providerId);
   if (validate) {
     if (backend.doctor && !(await backend.doctor({force:true})).ok) throw new Error('决策 Provider 还没装好或没配置好。');
@@ -51,6 +51,7 @@ export async function snapshotProviderJudge(providerId:JudgeProvider,deps:Depend
   // Non-smart groups still take a snapshot, but do not need a usable/authenticated judge yet.
   const listed=backend.peekModels?.()??(validate?await backend.listModels():undefined);
   const choice=override??defaultJudgeModel(providerId,listed);
+  if (!choice.model.trim()) throw new Error('请先在全局决策模型设置中为该 Provider 选择默认模型。');
   const model=parseModelId(choice.model);
   if (!model.ok) throw new Error(model.message);
   const info=listed?.find(item=>item.id===choice.model&&!item.hidden);
@@ -88,6 +89,9 @@ export async function prepareNewGroupSettings(input:{backend:string; kind:Sessio
     if (judge.kind==='decision') {
       await requireDecisionKey(judge.provider,deps.readKey,deps.readJudgeModels);
     } else {
+      if (!isJudgeCapableBackend(judge.backend)) {
+        throw new Error(`${backendLabel(judge.backend)} 暂不支持作为决策判断模型`);
+      }
       const selectedModel = judge.model;
       const info=(await catalog(judge.backend)).find(item=>item.id===selectedModel && !item.hidden);
       if (!judge.custom && !info) throw new Error('决策模型已不在可用列表中，请重新选择。');

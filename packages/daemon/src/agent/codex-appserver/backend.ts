@@ -924,6 +924,15 @@ export class CodexAppServerBackend implements AgentBackend {
     return bin ? codexCatalogCache.peek(bin) : undefined;
   }
 
+  lastModelError(): string | undefined {
+    return codexCatalogCache.peekError();
+  }
+
+  lastModelNote(): string | undefined {
+    const bin = resolveCodexBin();
+    return bin ? codexCatalogCache.peekNote(bin) : undefined;
+  }
+
   private threadEffortSupport(): (model: string) => boolean {
     // A re-detection can replace/clear the picker directory while older threads
     // still run. Keep each thread's known capabilities for those models.

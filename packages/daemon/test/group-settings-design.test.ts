@@ -12,6 +12,7 @@ import { createAppPreferencesWriter } from '../src/admin/ops';
 import { addProject, cardDisplayPresentationDefaults, getProjectByName, materializeCardDisplaySettings, mutateProject, type Project } from '../src/project/registry';
 import { upsertSession } from '../src/bot/session-store';
 import { projectModelAllowed, projectModelCatalog, projectSpeedAllowed, resolveModelPreference } from '../src/config/execution';
+import { pickDefault } from '../src/bot/handle-message';
 import type { AppConfig } from '../src/config/schema';
 import type { AgentBackend, ModelInfo } from '../src/agent/types';
 import type { AgentSettingsView, ProjectSettingsView, SessionSettingsView } from '../src/admin/settings-types';
@@ -373,6 +374,97 @@ it('keeps an empty per-model effort override while other models still use the ag
   const stored = (await getProjectByName('demo'))!;
   expect(stored.modelAccess?.modelEfforts).toEqual({ a: [], b: ['high'] });
   expect(stored.defaultEffort).toBeUndefined();
+  const after = await view(owner);
+  expect(after.sections.modelAccess!.effective.modelEfforts).toEqual({ a: [], b: ['high'] });
+  expect(after.sections.modelAccess!.effective.defaultEffort).toBeUndefined();
+});
+
+it('inherits aggregate efforts consistently across readback, save validation, and runtime for legacy empty per-model overrides', async () => {
+  const native: ModelInfo[] = [
+    { id: 'deepseek-v4-flash', displayName: 'DeepSeek-V4-Flash', description: '', supportedEfforts: ['off', 'low', 'high', 'max'], defaultEffort: 'high', isDefault: true, hidden: false },
+    { id: '["deepseek-official","deepseek-flash"]', displayName: 'DeepSeek-V4.1-Flash', description: '', supportedEfforts: ['off', 'low', 'high', 'max'], defaultEffort: 'high', isDefault: false, hidden: false },
+  ];
+  await mutateProject('demo', p => {
+    p.backend = 'dsh-acp';
+    p.modelAccess = {
+      backend: 'dsh-acp',
+      models: ['deepseek-v4-flash', '["deepseek-official","deepseek-flash"]'],
+      efforts: ['low', 'high'],
+      modelEfforts: {
+        'deepseek-v4-flash': ['low', 'high'],
+        '["deepseek-official","deepseek-flash"]': [],
+      },
+      defaultModel: 'deepseek-v4-flash',
+      defaultEffort: 'high',
+    };
+    p.defaultModel = 'deepseek-v4-flash';
+    p.defaultEffort = 'high';
+  });
+  const dshBackend = { ...backend, id: 'dsh-acp', peekModels: () => native, listModels: async () => native } as unknown as AgentBackend;
+  const owner = createSettingsOwner({ ...deps(), backendFor: () => dshBackend });
+
+  // Readback: effective inherits group efforts for the legacy empty entry while stored preserves disk state.
+  const before = await view(owner);
+  expect(before.sections.modelAccess!.stored.modelEfforts).toEqual({
+    'deepseek-v4-flash': ['low', 'high'],
+    '["deepseek-official","deepseek-flash"]': [],
+  });
+  expect(before.sections.modelAccess!.effective.modelEfforts).toEqual({
+    'deepseek-v4-flash': ['low', 'high'],
+    '["deepseek-official","deepseek-flash"]': ['low', 'high'],
+  });
+
+  // Saving only the other model's defaultEffort while keeping the legacy empty override must succeed.
+  const firstSave = await owner.save({
+    scope,
+    section: 'modelAccess',
+    revision: before.sections.modelAccess!.revision,
+    patch: { defaultEffort: 'low' },
+  });
+  expect(firstSave.kind).toBe('saved');
+  const storedAfterFirst = (await getProjectByName('demo'))!;
+  expect(storedAfterFirst.defaultModel).toBe('deepseek-v4-flash');
+  expect(storedAfterFirst.defaultEffort).toBe('low');
+  expect(storedAfterFirst.modelAccess?.modelEfforts).toEqual({
+    'deepseek-v4-flash': ['low', 'high'],
+    '["deepseek-official","deepseek-flash"]': [],
+  });
+
+  // Both models expose the same inherited effort range and pickDefault selects the updated default for a new topic.
+  const allowedCatalog = projectModelCatalog(storedAfterFirst, 'dsh-acp', native);
+  expect(allowedCatalog.map(m => ({ id: m.id, supportedEfforts: m.supportedEfforts }))).toEqual([
+    { id: 'deepseek-v4-flash', supportedEfforts: ['low', 'high'] },
+    { id: '["deepseek-official","deepseek-flash"]', supportedEfforts: ['low', 'high'] },
+  ]);
+  expect(projectModelAllowed(storedAfterFirst, 'dsh-acp', 'deepseek-v4-flash', 'low', native)).toBe(true);
+  expect(projectModelAllowed(storedAfterFirst, 'dsh-acp', '["deepseek-official","deepseek-flash"]', 'low', native)).toBe(true);
+  expect(projectModelAllowed(storedAfterFirst, 'dsh-acp', '["deepseek-official","deepseek-flash"]', 'high', native)).toBe(true);
+  expect(projectModelAllowed(storedAfterFirst, 'dsh-acp', '["deepseek-official","deepseek-flash"]', 'max', native)).toBe(false);
+  const firstPrefer = resolveModelPreference({ group: storedAfterFirst }, 'dsh-acp');
+  expect(pickDefault(allowedCatalog, { ...firstPrefer, custom: false }, 'dsh-acp')).toEqual({
+    model: 'deepseek-v4-flash',
+    effort: 'low',
+  });
+
+  // Switching defaultModel to the legacy empty-override model also saves and resolves to that model on new topics.
+  const mid = await view(owner);
+  expect(mid.sections.modelAccess!.effective.modelEfforts).toEqual({
+    'deepseek-v4-flash': ['low', 'high'],
+    '["deepseek-official","deepseek-flash"]': ['low', 'high'],
+  });
+  const secondSave = await owner.save({
+    scope,
+    section: 'modelAccess',
+    revision: mid.sections.modelAccess!.revision,
+    patch: { defaultModel: '["deepseek-official","deepseek-flash"]', defaultEffort: 'low' },
+  });
+  expect(secondSave.kind).toBe('saved');
+  const storedAfterSecond = (await getProjectByName('demo'))!;
+  const secondPrefer = resolveModelPreference({ group: storedAfterSecond }, 'dsh-acp');
+  expect(pickDefault(projectModelCatalog(storedAfterSecond, 'dsh-acp', native), { ...secondPrefer, custom: false }, 'dsh-acp')).toEqual({
+    model: '["deepseek-official","deepseek-flash"]',
+    effort: 'low',
+  });
 });
 
 it('rejects malformed explicit group settings without broadening access or rewriting the registry', async () => {

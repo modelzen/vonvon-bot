@@ -1,6 +1,10 @@
+import { BUILTIN_PROVIDERS } from "./providers.js";
+
 /** How the web UI and the CLI write backends, times and percentages (docs/v1-plan.md section 5, 叫法表). */
 
-const BACKEND_LABELS: Readonly<Record<string, string>> = { "codex-appserver": "Codex", "claude-agent": "Claude" };
+const BACKEND_LABELS: Readonly<Record<string, string>> = Object.fromEntries(
+  BUILTIN_PROVIDERS.map(provider => [provider.backendId, provider.displayName]),
+);
 
 /** A backend id as the UI names it; an id this build does not know is shown as it is. */
 export const backendLabel = (backend: string): string => BACKEND_LABELS[backend] ?? backend;

@@ -498,4 +498,45 @@ describe("devices-ui-2 protocol", () => {
     for (const type of ["installCodex", "startCodexLogin"]) expect(commandSchema.safeParse({ type }).success).toBe(false);
     expect(jobSchema.safeParse({ id: "job_1", type: "installCodex", phase: "running", message: "" }).success).toBe(false);
   });
+
+  it("accepts antigravity usage backend, optional createProject/bindGroup permission mode, and ACP-only onboarding readiness", async () => {
+    const { collaborationRequestSchema, commandSchema } = await import("../src/index.js");
+    expect(collaborationRequestSchema.safeParse({ action: "usage", force: false, backend: "antigravity-acp" }).success).toBe(true);
+    expect(collaborationRequestSchema.safeParse({
+      action: "createProject",
+      agentId: "cli_test",
+      name: "demo",
+      folder: { kind: "default" },
+      tool: "antigravity",
+      conversation: "threads",
+      mode: "write",
+    }).success).toBe(true);
+    expect(commandSchema.safeParse({
+      type: "bindGroup",
+      agentId: "cli_test",
+      groupId: "oc_group_1",
+      projectName: "demo",
+      folder: { kind: "default" },
+      tool: "dsh",
+      conversation: "threads",
+      mode: "write",
+    }).success).toBe(true);
+
+    const agyOnly = toolSteps([
+      { tool: "codex", installation: "missing", authentication: "unknown", version: null },
+      { tool: "claude", installation: "missing", authentication: "unknown", version: null },
+      { tool: "antigravity", installation: "installed", authentication: "signedIn", version: "1.2.3" },
+      { tool: "dsh", installation: "missing", authentication: "unknown", version: null },
+    ]);
+    expect(agyOnly.ready).toBe(true);
+    expect(agyOnly.steps.map(step => step.id)).toEqual(["codex", "claude", "antigravity"]);
+    expect(agyOnly.steps[2]).toMatchObject({ id: "antigravity", title: "Antigravity", done: true, tone: "success" });
+
+    const dshSignedOut = toolSteps([
+      { tool: "codex", installation: "missing", authentication: "unknown", version: null },
+      { tool: "dsh", installation: "installed", authentication: "signedOut", version: "0.5.0" },
+    ]);
+    expect(dshSignedOut.ready).toBe(false);
+    expect(dshSignedOut.steps[2]).toMatchObject({ id: "dsh", title: "DeepSeek Harness", done: false, tone: "warning" });
+  });
 });

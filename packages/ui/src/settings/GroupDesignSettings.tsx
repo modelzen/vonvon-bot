@@ -1,7 +1,9 @@
 import {useCallback, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
 import {DEFAULT_DM_SMART_RULES_TEXT, smartRulesText} from '@vonvon/protocol';
 import {Blocks, ChevronDown, ChevronRight, Folder, GitBranch, Plus, RefreshCw, Search, X} from 'lucide-react';
-import {backendLabel, isKnownJudgeSelection, type Agent, type AgentId, type DecisionModelsView, type DesktopSnapshot, type JudgeSelectionView, type Membership, type ModelCatalog, type ProjectId, type ProjectSettingsView, type SettingsReply, type SkillSource, type ToolState} from '@vonvon/protocol';
+import {FULL_ACCESS_WARNING, backendLabel, isKnownJudgeSelection, toolToBackendId, type Agent, type AgentId, type DecisionModelsView, type DesktopSnapshot, type JudgeSelectionView, type Membership, type ModelCatalog, type ProjectId, type ProjectSettingsView, type SettingsReply, type SkillSource, type ToolState} from '@vonvon/protocol';
+import {ProviderIcon} from './ProviderBadge';
+import {formatEffortLabel} from './decision-helpers';
 import {useActiveDevice, useClient} from '../client-context';
 import {settingAnchor} from '../search';
 import {onDevice, updateServerText, whereName} from '../device-copy';
@@ -20,7 +22,7 @@ import {DecisionFields, providerDecisionProblem} from './DecisionFields';
 export {DecisionFields} from './DecisionFields';
 import {AnnouncedReadonlyMessages, hasReadonlyMessage, type ReadonlyMessage} from './readonly-messages';
 import {CompactModelSelection} from './CompactModelSelection';
-import {modelAccessDefault} from './model-access-draft';
+import {allowedEfforts, modelAccessDefault} from './model-access-draft';
 import {useDecisionCatalogs} from './useDecisionCatalogs';
 import './group-design-settings.css';
 import {BotAdministrators} from '../management/AdministratorsPanel';
@@ -68,8 +70,7 @@ function providerChoices(providers: Provider[], current: string) {
   return [...providers.map(provider => ({value: provider.id, label: provider.displayName, disabled: false})), ...(!providers.some(provider => provider.id === current) && current ? [{value: current, label: `${backendLabel(current)}（当前不可用）`, disabled: true}] : [])];
 }
 function providerIcon(backend: string) {
-  const path = backend === 'codex-appserver' ? './agent-icons/codex-light.png' : backend === 'claude-agent' ? './agent-icons/claude-code.svg' : undefined;
-  return path ? <img src={path} className={backend === 'codex-appserver' ? 'gd-provider-icon--codex' : undefined} alt="" width={16} height={16}/> : <Blocks size={16} aria-hidden="true"/>;
+  return <ProviderIcon provider={backend} size={16}/>;
 }
 export function GroupDesignSettings(props: Props) {
   return <GroupSettingsLoader key={`${props.scope.botId}:${props.scope.projectName}`} {...props}/>;
@@ -133,6 +134,14 @@ function DmConversation({section, save}: {section: NonNullable<GroupSections['co
   </section></div>;
 }
 
+function DraftBackendSync({draftBackend, savedBackend, onChange}: {draftBackend: string; savedBackend: string; onChange: (pending: string | undefined) => void}) {
+  useEffect(() => {
+    onChange(draftBackend !== savedBackend ? draftBackend : undefined);
+    return () => onChange(undefined);
+  }, [draftBackend, savedBackend, onChange]);
+  return null;
+}
+
 export function GroupSettingsContent({view, refresh, tab, tools, member, snapshot, onChanged, onProject, onOpenTools, onOpenProviders, onOpenSecrets, responseHeader, dm, agent, botName, groupName}: Omit<Props, 'scope'> & {view: ProjectSettingsView; refresh: () => Promise<void>}) {
   const client = useClient();
   const where = useActiveDevice();
@@ -141,6 +150,18 @@ export function GroupSettingsContent({view, refresh, tab, tools, member, snapsho
   const outerReadonly = useContext(AnnouncedReadonlyMessages);
   const sections = view.sections;
   const [rulesExpanded, setRulesExpanded] = useState(false);
+  const [pendingBackend, setPendingBackend] = useState<string | undefined>(undefined);
+  const [confirmedFullAccess, setConfirmedFullAccess] = useState<{backend: string; resetKey: string | number} | null>(null);
+  const modelAccessResetKey = useRef<string | number | undefined>(undefined);
+  const currentPermissionRestricted = !dm && (sections.permission.stored.mode !== 'full' || sections.permission.effective.mode !== 'full');
+  const backendOnlyFull = (backend: string) => {
+    const tool = tools?.find(item => item.backendId === backend || toolToBackendId(item.tool) === backend);
+    return Boolean(tool?.supportedModes?.length === 1 && tool.supportedModes[0] === 'full');
+  };
+  const requiresFullAccessConfirm = (backend: string) => currentPermissionRestricted && backendOnlyFull(backend);
+  const isFullAccessConfirmed = (backend: string, resetKey: string | number | undefined = modelAccessResetKey.current) =>
+    confirmedFullAccess?.backend === backend && confirmedFullAccess.resetKey === resetKey;
+  useEffect(() => {setConfirmedFullAccess(null);}, [sections.modelAccess?.revision, sections.permission.revision]);
   const {catalogs: decisionCatalogs} = useDecisionCatalogs(tab === 'response' && view.identity.kind === 'smart');
   // Render the server-resolved, independent snapshot for older marker-based groups.
   const storedJudge = sections.judge?.stored.selection;
@@ -157,7 +178,7 @@ export function GroupSettingsContent({view, refresh, tab, tools, member, snapsho
     : tab === 'role' ? [sections.role] : tab === 'model' ? [sections.modelAccess, ...(dm ? [] : [sections.permission, sections.workspace])]
     : tab === 'permission' ? [sections.permission]
     : dm ? [sections.conversation, ...(view.identity.kind === 'smart' ? [sections.smartRules, sections.judge] : [])]
-    : [...(view.identity.kind !== 'smart' ? [sections.response] : []), ...(view.identity.backend !== 'claude-agent' ? [sections.run] : []), sections.permission, sections.presentation, ...(view.identity.kind === 'smart' ? [sections.judge, sections.smartRules] : [])];
+    : [...(view.identity.kind !== 'smart' ? [sections.response] : []), ...(view.identity.backend === 'codex-appserver' ? [sections.run] : []), sections.permission, sections.presentation, ...(view.identity.kind === 'smart' ? [sections.judge, sections.smartRules] : [])];
   const notices: ReadonlyMessage[] = [];
   for (const section of relevant) if (section?.access.kind === 'readonly' && !hasReadonlyMessage([...outerReadonly, ...notices], section.access)) notices.push(section.access);
   return <AnnouncedReadonlyMessages.Provider value={[...outerReadonly, ...notices]}>
@@ -184,13 +205,33 @@ export function GroupSettingsContent({view, refresh, tab, tools, member, snapsho
             placeholder="例如：在这个群负责发版检查和排障。留空时使用 Bot 页的角色设定。"/>
           <p className="gd-note">{[...draft.supplement].length} / {SUPPLEMENT_MAX} 字。</p>
         </>}/> : <MissingSection/>)}
-      {tab === 'model' && (sections.modelAccess ? <Editor title="模型设置" section={sections.modelAccess} save={(patch, revision) => save('modelAccess', patch, revision)}
-        fieldLabels={{models: '可用模型', defaultModel: '可用模型', modelServiceTiers: '可用模型', efforts: '可用思考强度', modelEfforts: '可用思考强度', defaultEffort: '可用思考强度', backend: 'Provider', settings: '模型设置'}}
-        render={(draft, set, disabled, _commit, _resetKey, _discard, fieldIssues) => <ModelAccessFields fieldIssues={fieldIssues} botId={view.scope.botId} value={draft} onChange={set} disabled={disabled} providers={providers} onCatalog={rememberCatalog}
-          onCheckProviders={discovery.retry} checkingProviders={discovery.checking}
-          onOpenProviders={onOpenProviders} dm={dm} permissionName={dm ? undefined : sections.permission.stored.options.tiers.find(tier => tier.tier === sections.permission.stored.mode)?.name} savedBackend={view.identity.backend}/>}
-        validate={value => providers.some(provider => provider.id === value.backend) ? modelAccessProblem(value, modelCatalog.current) : `这个 Provider 现在不可用，先${onDevice(where, '安装')}并配置好。`}/> : <MissingSection/>)}
-      {(tab === 'model' || tab === 'permission') && (dm ? <DmFixedSettings view={view}/> : <ProjectPanel view={view} refresh={refresh} partition="permission" independent/>)}
+      {tab === 'model' && (sections.modelAccess ? <Editor title="模型设置" section={sections.modelAccess}
+        save={(patch, revision) => {
+          const nextBackend = patch.backend ?? sections.modelAccess!.stored.backend;
+          const payload = isFullAccessConfirmed(nextBackend) && requiresFullAccessConfirm(nextBackend) ? {...patch, confirmFullAccess: true} : patch;
+          return save('modelAccess', payload, revision);
+        }}
+        afterSave={async () => setConfirmedFullAccess(null)}
+        fieldLabels={{models: '模型', defaultModel: '模型', modelServiceTiers: '模型', efforts: '模型', modelEfforts: '模型', defaultEffort: '模型', backend: 'Provider', confirmFullAccess: '权限升级确认', settings: '模型设置'}}
+        render={(draft, set, disabled, _commit, resetKey, _discard, fieldIssues) => {
+          modelAccessResetKey.current = resetKey;
+          return <>
+            <DraftBackendSync draftBackend={draft.backend} savedBackend={view.identity.backend} onChange={setPendingBackend}/>
+            <ModelAccessFields fieldIssues={fieldIssues} botId={view.scope.botId} value={draft} onChange={set} disabled={disabled} providers={providers} onCatalog={rememberCatalog}
+              onCheckProviders={discovery.retry} checkingProviders={discovery.checking}
+              onOpenProviders={onOpenProviders} dm={dm} permissionName={dm ? undefined : sections.permission.stored.options.tiers.find(tier => tier.tier === sections.permission.stored.mode)?.name} savedBackend={view.identity.backend}
+              needsFullAccessConfirm={requiresFullAccessConfirm(draft.backend)} confirmFullAccess={isFullAccessConfirmed(draft.backend, resetKey)}
+              onConfirmFullAccessChange={checked => setConfirmedFullAccess(checked ? {backend: draft.backend, resetKey} : null)}/>
+          </>;
+        }}
+        validate={value => {
+          if (!providers.some(provider => provider.id === value.backend)) return `这个 Provider 现在不可用，先${onDevice(where, '安装')}并配置好。`;
+          const problem = modelAccessProblem(value, modelCatalog.current);
+          if (problem) return problem;
+          if (requiresFullAccessConfirm(value.backend) && !isFullAccessConfirmed(value.backend)) return `切换到 ${backendLabel(value.backend)} 必须同时将本群权限升级为「完全访问」，请先勾选上方确认框。`;
+          return undefined;
+        }}/> : <MissingSection/>)}
+      {(tab === 'model' || tab === 'permission') && (dm ? <DmFixedSettings view={view}/> : <ProjectPanel view={view} refresh={refresh} partition="permission" independent permissionBlockedReason={pendingBackend ? `已选择切换到 ${backendLabel(pendingBackend)}，请先保存上方模型设置后再修改其执行权限。` : undefined}/>)}
       {tab === 'model' && !dm && <GroupWorkspaceSection key={`${view.scope.botId}:${view.scope.projectName}`} view={view} member={member} snapshot={snapshot} onRefresh={refresh} onChanged={onChanged} onProject={onProject}/>}
       {tab === 'response' && <>
         <section className="gd-conversation-section" aria-label="聊天方式">
@@ -226,7 +267,7 @@ export function modelAccessProblems(value: ModelAccess, catalog?: ModelCatalog):
   if (!value.models.length) problems.models = '至少选择一个模型。';
   else if (missing.length) problems.models = `当前目录中没有：${missing.join('、')}。请取消勾选或刷新后重试。`;
   const models = catalog.models.filter(model => value.models.includes(model.id) && !model.hidden);
-  const allowed = (id: string) => value.modelEfforts?.[id] ?? value.efforts;
+  const allowed = (id: string) => allowedEfforts(value, id);
   const unsupported = value.modelEfforts
     ? models.flatMap(model => (value.modelEfforts?.[model.id] ?? []).filter(e => !model.supportedEfforts.includes(e)).map(e => `${model.displayName} · ${e}`))
     : value.efforts.filter(e => !catalog.models.some(model => !model.hidden && model.supportedEfforts.includes(e)));
@@ -244,33 +285,72 @@ export function modelAccessProblem(value: ModelAccess, catalog?: ModelCatalog): 
   const problems = modelAccessProblems(value, catalog);
   return problems.models ?? problems.efforts ?? problems.catalog;
 }
-export function ModelAccessFields({botId, value, onChange, disabled, providers, onCatalog, permissionName, savedBackend, onOpenProviders, onCheckProviders, checkingProviders, fieldIssues, dm}: {dm?: boolean; fieldIssues?: SettingsFieldIssue[]; botId: AgentId; value: ModelAccess; onChange: (value: ModelAccess) => void; disabled: boolean; providers: Provider[]; onCatalog?: (catalog: ModelCatalog | undefined) => void; permissionName?: string; savedBackend?: string; onOpenProviders?: () => void; onCheckProviders?: () => void; checkingProviders?: boolean}) {
+export function ModelAccessFields({botId, value, onChange, disabled, providers, onCatalog, permissionName, savedBackend, onOpenProviders, onCheckProviders, checkingProviders, fieldIssues, dm, needsFullAccessConfirm, confirmFullAccess, onConfirmFullAccessChange}: {dm?: boolean; fieldIssues?: SettingsFieldIssue[]; botId: AgentId; value: ModelAccess; onChange: (value: ModelAccess) => void; disabled: boolean; providers: Provider[]; onCatalog?: (catalog: ModelCatalog | undefined) => void; permissionName?: string; savedBackend?: string; onOpenProviders?: () => void; onCheckProviders?: () => void; checkingProviders?: boolean; needsFullAccessConfirm?: boolean; confirmFullAccess?: boolean; onConfirmFullAccessChange?: (confirmed: boolean) => void}) {
   const available = providers.some(provider => provider.id === value.backend);
   const choices = providerChoices(providers, value.backend);
   return <div className="gd-model-fields gd-model-fields--compact">
     <div className="gd-model-summary-row gd-model-provider-row"><span className="gd-model-summary-label">Provider</span>
       <div className="gd-model-provider-control"><SelectControl label="模型 Provider" getOptionIcon={providerIcon} className="gd-model-provider-select" options={choices} value={value.backend} disabled={disabled}
-        onChange={backend => {if (!disabled && backend !== value.backend && providers.some(provider => provider.id === backend)) onChange({backend, models: [], efforts: [], modelEfforts: {}, modelServiceTiers: {}, defaultModel: undefined, defaultEffort: undefined});}}/>
+        onChange={backend => {if (!disabled && backend !== value.backend && providers.some(provider => provider.id === backend)) {onConfirmFullAccessChange?.(false); onChange({backend, models: [], efforts: [], modelEfforts: {}, modelServiceTiers: {}, defaultModel: undefined, defaultEffort: undefined});}}}/>
         {!available && <span className="gd-model-provider-state">当前不可用</span>}
         {onCheckProviders && <IconButton size="sm" variant="ghost" label="重新检查 Provider" title="重新检查 Provider 是否可用" disabled={checkingProviders} onClick={onCheckProviders}><RefreshCw size={14}/></IconButton>}</div>
       {onOpenProviders && <Button size="sm" variant="ghost" onClick={onOpenProviders}>Provider 设置<ChevronRight size={13}/></Button>}
     </div>
-    {permissionName && value.backend !== savedBackend && <p className="gd-model-compact-notice" role="status">换 Provider 后，权限仍是「{permissionName}」；自定义设置会清掉。</p>}
+    {needsFullAccessConfirm ? (
+      <div className="gd-acp-permission-confirm" role="alert">
+        <p className="gd-acp-permission-confirm__text">
+          {`切换到 ${backendLabel(value.backend)} 后，因暂不支持受限沙箱，必须同时将本群执行权限升级为「完全访问」（${FULL_ACCESS_WARNING}）；原有自定义设置会清掉。`}
+        </p>
+        <label className="gd-acp-permission-confirm__check">
+          <input
+            type="checkbox"
+            checked={Boolean(confirmFullAccess)}
+            disabled={disabled}
+            onChange={event => onConfirmFullAccessChange?.(event.target.checked)}
+          />
+          <span>确认同时将本群权限切换为「完全访问」</span>
+        </label>
+      </div>
+    ) : permissionName && value.backend !== savedBackend ? <p className="gd-model-compact-notice" role="status">
+      {`换 Provider 后，权限仍是「${permissionName}」；自定义设置会清掉。`}
+    </p> : null}
     {!available && <div className="gd-model-compact-notice" role="status"><span>此 Provider 暂不可用，已保存的选择仍保留。</span>{onOpenProviders && <Button size="sm" onClick={onOpenProviders}>检查 Provider</Button>}</div>}
     <Catalog key={value.backend} botId={botId} backend={value.backend} purpose="project" showStatus={false}>{(catalog, catalogControls) => <ModelAccessChoices dm={dm} fieldIssues={fieldIssues} value={value} onChange={onChange} catalog={catalog?.backend === value.backend ? catalog : undefined} catalogControls={catalogControls} disabled={disabled || !available} onCatalog={onCatalog}/>}</Catalog>
   </div>;
 }
 export function ModelAccessChoices({value, onChange, catalog, catalogControls, disabled, onCatalog, fieldIssues, dm}: {dm?: boolean; fieldIssues?: SettingsFieldIssue[]; value: ModelAccess; onChange: (value: ModelAccess) => void; catalog?: ModelCatalog; catalogControls?: CatalogControls; disabled: boolean; onCatalog?: (catalog: ModelCatalog | undefined) => void}) {
   useEffect(() => {onCatalog?.(catalogControls?.loading ? undefined : catalog);}, [catalog, catalogControls?.loading, onCatalog]);
+  // Auto-preselect all visible models + concrete default model/effort right after switching Provider so users never see false red errors.
+  useEffect(() => {
+    if (disabled || catalogControls?.loading || !catalog || catalog.backend !== value.backend || catalog.state !== 'ready' || value.models.length > 0) return;
+    const visible = catalog.models.filter(model => !model.hidden);
+    if (!visible.length) return;
+    const primary = visible.find(model => model.isDefault) ?? visible[0]!;
+    const modelEfforts = Object.fromEntries(visible.map(model => [model.id, [...model.supportedEfforts]]));
+    const efforts = [...new Set(visible.flatMap(model => model.supportedEfforts))];
+    const defaultEffort = primary.supportedEfforts.length
+      ? (primary.supportedEfforts.includes(primary.defaultEffort) ? primary.defaultEffort : primary.supportedEfforts[0])
+      : undefined;
+    onChange({
+      backend: value.backend,
+      models: visible.map(model => model.id),
+      efforts,
+      modelEfforts,
+      modelServiceTiers: {},
+      defaultModel: primary.id,
+      defaultEffort,
+    });
+  }, [disabled, catalogControls?.loading, catalog, value.backend, value.models.length, onChange]);
   const problems = modelAccessProblems(value, catalogControls?.loading ? undefined : catalog);
   const fieldError = (fields: string[]) => fieldIssues?.filter(issue => fields.includes(issue.field)).map(issue => issue.message).join('；') || undefined;
   const errors = {models: fieldError(['models', 'defaultModel', 'modelServiceTiers']) ?? problems.models, efforts: fieldError(['efforts', 'modelEfforts', 'defaultEffort']) ?? problems.efforts};
   const problem = errors.models ?? errors.efforts ?? problems.catalog;
   const status = catalogControls?.loading ? '正在刷新模型和思考强度，已保存的选择仍保留。' : catalogControls?.error;
   const {id, model, effort} = modelAccessDefault(value, catalog?.backend === value.backend ? catalog.models : []);
-  const defaults = `${model?.displayName ?? id ?? '请选择'}${model?.supportedEfforts.length && effort ? ` · ${effort}` : ''}`;
+  const defaults = `${model?.displayName ?? id ?? '请选择'}${model?.supportedEfforts.length && effort ? ` · ${formatEffortLabel(effort)}` : ''}`;
   return <>
     <CompactModelSelection errors={errors} value={value} onChange={onChange} catalog={catalog} catalogControls={catalogControls} disabled={disabled}/>
+    {catalog?.note && <p className="gd-model-compact-note" role="note">{catalog.note}</p>}
     {status ? <p className="gd-model-compact-note" role="status">{status}</p> : !problem && <p className="gd-model-compact-note">{dm ? `新会话默认：${defaults}。` : `群内通过 /model 切换；新话题默认：${defaults}。`}</p>}
   </>;
 }

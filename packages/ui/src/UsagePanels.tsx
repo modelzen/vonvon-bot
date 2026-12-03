@@ -66,7 +66,7 @@ function QuotaWindow({label, window}: {label: string; window: Window}) {
   return <div className="usage-board-window" data-high={used >= 90 || undefined}>
     <div className="usage-board-window-line"><span>{label}</span><strong>{used}<small>%</small></strong></div>
     <div className="usage-progress" role="progressbar" aria-label={`${label}已用`} aria-valuenow={width} aria-valuemin={0} aria-valuemax={100}>{width > 0 && <span style={{width: `${width}%`}}/>}</div>
-    <small title={reset?.toLocaleString()}>{reset ? `${reset.toLocaleString('zh-CN', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false})} 重置` : '暂未提供重置时间'}</small>
+    <small title={reset?.toLocaleString()}>{reset ? `${reset.toLocaleString('zh-CN', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false})} 重置` : used === 0 ? '当前满额' : '暂未提供重置时间'}</small>
   </div>;
 }
 /** Plan, read time and every window the account reports; at 90% a window turns to the warning colour. Without quota
@@ -98,6 +98,35 @@ function Board({provider, quota, habits, children}: {provider: string; quota?: R
   return <div className="usage-board" data-provider={provider}>
     <div className="usage-board-top">{children}{quota}</div>
     {habits}
+  </div>;
+}
+
+export function AntigravityUsagePanel({data}: {data: Usage}) {
+  const where = useActiveDevice();
+  const {usage} = data;
+  const buckets = [usage.main, ...usage.extras].filter(bucket => bucket.primary || bucket.secondary);
+  return <div className="usage-board usage-board--quota-only" data-provider="antigravity">
+    <header className="usage-board-quota-head" title={`所有 Bot 共用${placeOf(where)} Antigravity 账号的额度`}>
+      <strong>Antigravity 额度</strong>
+      <span title={new Date(usage.fetchedAt).toLocaleString()}>读取于 {clock(usage.fetchedAt)}</span>
+    </header>
+    {usage.unavailable ? <p className="usage-board-unavailable" role="status" data-reason={usage.unavailable.reason}>{usage.unavailable.message}</p>
+      : !buckets.length ? <p className="usage-board-empty">暂未读取到 Antigravity 额度窗口。</p>
+      : <div className="usage-board-quota-grid">
+        {buckets.map((bucket, index) => {
+          const title = bucket.name || (index === 0 ? '主要模型' : `额外额度 ${index}`);
+          const windows = ([
+            [bucket.primary, '主要限额'],
+            [bucket.secondary, '额外限额'],
+          ] as const).flatMap(([window, fallback]) => window ? [{label: usageWindowLabel(window.windowSeconds, fallback), window}] : []);
+          return <section className="usage-board-quota-group" key={`${index}-${title}`} aria-label={title}>
+            <h3>{title}</h3>
+            <div className="usage-board-quota-windows">
+              {windows.map(({label, window}, windowIndex) => <QuotaWindow key={`${windowIndex}-${label}`} label={label} window={window}/>)}
+            </div>
+          </section>;
+        })}
+      </div>}
   </div>;
 }
 

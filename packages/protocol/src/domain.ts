@@ -2,6 +2,7 @@ import { z } from "zod";
 import {groupDecisionSchema} from "./group-decision.js";
 import { botDiagnosticsSchema } from "./diagnostics.js";
 import { applicationCrashesSchema, crashPauseSchema, lockHeldSchema } from "./crash.js";
+import { BUILTIN_PROVIDER_TOOLS } from "./providers.js";
 
 export const agentIdStringSchema = z.string().regex(/^cli_[A-Za-z0-9_-]{1,200}$/);
 export const agentIdSchema = agentIdStringSchema.brand<"AgentId">();
@@ -32,7 +33,7 @@ export const folderSelectionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("existing"), folderToken: folderTokenSchema }).strict(),
 ]);
 export const permissionSchema = z.enum(["qa", "write", "full"]);
-export const toolSchema = z.enum(["codex", "claude"]);
+export const toolSchema = z.enum(BUILTIN_PROVIDER_TOOLS);
 /** 会话方式 on the wire: threads = 多会话（@ 我开新会话）, shared = 单会话（整群一条会话）, smart = 智能（智能开话题，s25c）. */
 export const conversationSchema = z.enum(["threads", "shared", "smart"]);
 export type Conversation = z.infer<typeof conversationSchema>;
@@ -101,6 +102,7 @@ export const commandSchema = z.discriminatedUnion("type", [
       project: projectIdSchema.optional(),
       tool: toolSchema,
       conversation: conversationSchema,
+      mode: permissionSchema.optional(),
       judge: groupDecisionSchema.optional(),
       response: replyModeSchema.optional(),
     })
@@ -223,6 +225,17 @@ export const toolStateSchema = z.object({
   /** What to type in a terminal to start the Codex in use, or the Claude Code CLI, when it is a managed copy, which is on
    * no PATH (0.9.0 Linux acceptance). Absent: the name is enough. */
   command: z.string().max(4096).optional(),
+  /** Unified provider snapshot metadata for multi-provider discovery and diagnostics. */
+  backendId: z.string().min(1).max(80).optional(),
+  displayName: z.string().max(160).optional(),
+  access: z.enum(["app-server", "sdk", "acp"]).optional(),
+  supportedModes: z.array(permissionSchema).optional(),
+  executable: z.string().max(4096).nullable().optional(),
+  candidates: z.array(z.string().max(4096)).max(20).optional(),
+  source: z.enum(["app", "npm", "homebrew", "standalone", "explicit", "managed", "unknown"]).optional(),
+  configPath: z.string().max(4096).optional(),
+  installHint: z.string().max(2000).optional(),
+  authHint: z.string().max(2000).optional(),
 });
 export type ToolState = z.infer<typeof toolStateSchema>;
 export const serviceStateSchema = z.enum(["not-installed", "running", "stopped", "disabled", "detached", "conflict", "unknown"]);

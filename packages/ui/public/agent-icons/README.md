@@ -13,6 +13,13 @@
   [TypeSafe AI's official website](https://typesafe.ai):
   <https://framerusercontent.com/images/aNFzSFxM4fjICmnibw7npfZjcQ.png>. The
   source artwork was only resized; its geometry and colors were not changed.
+- `antigravity.svg` is derived from Google Antigravity's official site favicon:
+  <https://antigravity.google/favicon.svg> (only the outer browser-tab circle
+  background was removed and the `viewBox` tightened; the mark geometry, colors,
+  mask, and filters are unmodified).
+- `deepseek-harness.svg` was copied without modification from DeepSeek Harness's
+  official site favicon (`website/public/favicon.svg` in
+  <https://github.com/deepseek-ai/deepseek-harness>).
 
 These marks identify the corresponding products in the local-environment,
 project-grouping and usage interfaces.

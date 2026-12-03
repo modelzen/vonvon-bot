@@ -3,8 +3,8 @@ import type { SessionProfile } from '../agent/session-profile';
 import { admitDirectorySettings } from './directories';
 import { paths } from './paths';
 import { catalogById } from '../agent/catalog';
-import { permissionTable } from '../agent/permission';
-import { TIER_NETWORK, type Tier, type PermissionEffect } from '../agent/permission/types';
+import { permissionTable, tierEffect } from '../agent/permission';
+import type { Tier, PermissionEffect } from '../agent/permission/types';
 import { DEFAULT_BACKEND_ID, type PermissionMode, type ReasoningEffort, type ModelInfo } from '../agent/types';
 import { effectiveMode, type Project, type ProjectModelAccess } from '../project/registry';
 import { resolveBotDefaults } from './defaults';
@@ -103,18 +103,18 @@ export function groupPermission(group: PermissionGroup): GroupPermission {
   if (tier !== 'full' && group.network !== undefined && typeof group.network !== 'boolean') {
     return invalidGroupPermission(group);
   }
+  const defaultEffect = tierEffect(table, tier);
   const network = group.network ?? false;
-  if (tier !== 'full' && network !== TIER_NETWORK[tier]) {
+  if (tier !== 'full' && network !== defaultEffect.network) {
     try {
       const settings = table.fromLegacy(tier, network);
-      return settings
-        ? { tier, custom: settings, legacy: true, effect: table.effect(settings) }
-        : { tier, effect: { mode: tier, network } };
+      if (settings) return { tier, custom: settings, legacy: true, effect: table.effect(settings) };
+      if (!table.fields({ platform: process.platform }).length) return { tier, effect: { mode: tier, network } };
     } catch {
       return invalidGroupPermission(group);
     }
   }
-  return { tier, effect: { mode: tier, network: TIER_NETWORK[tier] } };
+  return { tier, effect: defaultEffect };
 }
 
 /** The bot's default backend: for places with no group, and for the bot's default model. */
@@ -129,13 +129,44 @@ export function botBackendId(bot: AppPreferences | undefined): string {
  * its record's backend, so a model meant for the other backend never reaches it. The backends
  * compared are the ones sessions run on and saves check against: a removed id counts as Codex.
  */
+export function configuredModelEfforts(access: Pick<ProjectModelAccess, 'efforts' | 'modelEfforts'>, modelId: string): ReasoningEffort[] {
+  const perModel = access.modelEfforts?.[modelId];
+  return perModel?.length ? perModel : access.efforts;
+}
+
+/** Resolve legacy empty per-model effort overrides (`[]`) onto inherited group efforts for effort-capable models. */
+export function effectiveProjectModelAccess(access: ProjectModelAccess, catalog: ModelInfo[] = []): ProjectModelAccess {
+  if (!access.modelEfforts) return access;
+  const modelEfforts = Object.fromEntries(
+    Object.entries(access.modelEfforts).map(([id, list]) => {
+      if (list.length) return [id, [...list]];
+      const model = catalog.find(m => m.id === id);
+      if (model && !model.supportedEfforts.length) return [id, []];
+      const inherited = configuredModelEfforts(access, id);
+      return [id, model ? inherited.filter(e => model.supportedEfforts.includes(e)) : [...inherited]];
+    }),
+  );
+  const defaultModel = access.defaultModel ?? access.models[0];
+  const defaultEfforts = defaultModel ? (modelEfforts[defaultModel] ?? configuredModelEfforts(access, defaultModel)) : [];
+  const defaultModelInfo = defaultModel ? catalog.find(m => m.id === defaultModel) : undefined;
+  const defaultEffort = defaultModelInfo && !defaultModelInfo.supportedEfforts.length
+    ? undefined
+    : access.defaultEffort && (!defaultEfforts.length || defaultEfforts.includes(access.defaultEffort))
+      ? access.defaultEffort
+      : defaultEfforts[0];
+  const result: ProjectModelAccess = { ...access, modelEfforts };
+  if (defaultEffort) result.defaultEffort = defaultEffort;
+  else delete result.defaultEffort;
+  return result;
+}
+
 export function resolveModelPreference({ bot, group }: ExecutionLayers, backendId: string): ModelPreference | undefined {
   if (group?.modelAccess) {
     if (group.modelAccess.backend !== backendId) return undefined;
     const access = group.modelAccess;
     const wanted = group.defaultModel ?? access.defaultModel;
     const model = wanted && access.models.includes(wanted) ? wanted : access.models[0];
-    const efforts = model ? access.modelEfforts?.[model] ?? access.efforts : [];
+    const efforts = model ? configuredModelEfforts(access, model) : [];
     const wantedEffort = group.defaultEffort ?? access.defaultEffort;
     return model ? { model, effort: wantedEffort && efforts.includes(wantedEffort) ? wantedEffort : efforts[0], custom: false, source: 'group' } : undefined;
   }
@@ -188,10 +219,11 @@ export function resolveExecution({ bot, group }: ExecutionLayers): ResolvedExecu
     };
   }
   const backend = botBackendId(bot);
+  const botEffect = tierEffect(permissionTable(backend), defaults.permission);
   return {
     backend,
-    permission: defaults.permission,
-    network: defaults.network,
+    permission: botEffect.mode,
+    network: botEffect.network,
     workspaces: { primary: dirs?.workspaces?.primary, additional: dirs?.workspaces?.additional ?? [] },
     ...shared,
     model: resolveModelPreference({ bot }, backend),
@@ -285,7 +317,7 @@ export function projectModelAllowed(project: Pick<Project, 'modelAccess'> | unde
   const info = catalog?.find(m => m.id === model);
   if (info?.hidden) return false;
   if (info && info.supportedEfforts.length === 0) return true;
-  return effort !== undefined && (access.modelEfforts?.[model] ?? access.efforts).includes(effort) && (!info || info.supportedEfforts.includes(effort));
+  return effort !== undefined && configuredModelEfforts(access, model).includes(effort) && (!info || info.supportedEfforts.includes(effort));
 }
 export function projectSpeedAllowed(project: Pick<Project, 'modelAccess'> | undefined, model: string | undefined, tier: 'fast' | 'ultrafast'): boolean {
   if (!project?.modelAccess) return true;
@@ -296,7 +328,7 @@ export function projectModelCatalog(project: Pick<Project, 'modelAccess'> | unde
   if (!access) return catalog;
   if (backend !== access.backend) return [];
   return catalog.filter(model => !model.hidden && access.models.includes(model.id)).flatMap(model => {
-    const supportedEfforts = model.supportedEfforts.filter(e => (access.modelEfforts?.[model.id] ?? access.efforts).includes(e));
+    const supportedEfforts = model.supportedEfforts.filter(e => configuredModelEfforts(access, model.id).includes(e));
     if (model.supportedEfforts.length && !supportedEfforts.length) return [];
     const serviceTiers = model.serviceTiers?.filter(tier => tier.id === 'standard' || (access.modelServiceTiers?.[model.id] ?? []).includes(tier.id as 'fast' | 'ultrafast'));
     return [{ ...model, supportedEfforts, serviceTiers, defaultEffort: supportedEfforts.includes(model.defaultEffort) ? model.defaultEffort : supportedEfforts[0] ?? model.defaultEffort }];

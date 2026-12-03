@@ -3,6 +3,7 @@ import {backendLabel, type Agent, type DesktopSnapshot, type GroupId, type Membe
 import {AgentAvatar} from './AgentAvatar';
 import {GroupAvatar} from './GroupAvatar';
 import {JoinGroupButton} from './JoinGroupButton';
+import {ProviderIcon} from './settings/ProviderBadge';
 import './group-directory.css';
 
 type Status = {label: string; tone: 'warning' | 'neutral' | 'success'};
@@ -82,10 +83,9 @@ export function GroupDirectory({snapshot, state, onStateChange, statusFor, onMem
                 const agent = agents.get(member.agentId);
                 const status = memberStatus(member);
                 const provider = backendLabel(member.backend);
-                const icon = member.backend === 'codex-appserver' ? './agent-icons/codex-light.png' : member.backend === 'claude-agent' ? './agent-icons/claude-code.svg' : undefined;
                 return <li key={member.id}><button type="button" className="group-directory-bot" data-unavailable={status.tone !== 'success' || undefined} aria-label={`设置 ${group.name} 中的 ${agent?.name ?? member.agentId}`} disabled={!agent} onClick={() => onMembership(member.id)}>
                   <span className="group-directory-bot-identity">{agent ? <AgentAvatar agent={agent}/> : <span className="collaboration-avatar agent"><Bot size={15}/></span>}<strong title={agent?.name ?? member.agentId}>{agent?.name ?? member.agentId}</strong>{status.tone !== 'success' && <span className="group-directory-status" data-tone={status.tone}>{status.label}</span>}</span>
-                  <span className="group-directory-provider" title={provider === member.backend ? `${provider}（暂不支持修改）` : provider}>{icon && <img src={icon} alt=""/>}{provider === member.backend ? `${provider}（暂不支持修改）` : provider}</span>
+                  <span className="group-directory-provider" title={provider === member.backend ? `${provider}（暂不支持修改）` : provider}><ProviderIcon provider={member.backend} size={12}/>{provider === member.backend ? `${provider}（暂不支持修改）` : provider}</span>
                   <span className="group-directory-mode">{{threads: '独立话题', shared: '连续交谈', smart: '智能'}[member.conversation]}</span>
                   <span className="group-directory-trailing"><ChevronRight size={13} aria-hidden="true"/></span>
                 </button></li>;

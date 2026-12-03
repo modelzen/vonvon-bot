@@ -4,21 +4,22 @@ import {RpcError} from '@vonvon/client/browser';
 import {useActiveDevice, useClient, type ActiveDevice} from './client-context';
 import {configureProvider, onDevice} from './device-copy';
 import {useEffect, useRef, useState} from 'react';
-import type {Agent, AgentSettingsView, HostSettingsView, DecisionModelsView, JudgeSelectionView, DesktopSnapshot, CommandResult, Conversation, FolderChoice, PendingGroup, ToolState} from '@vonvon/protocol';
+import type {Agent, AgentSettingsView, HostSettingsView, DecisionModelsView, JudgeSelectionView, DesktopSnapshot, CommandResult, Conversation, FolderChoice, PendingGroup, Permission, ToolState} from '@vonvon/protocol';
 import {FULL_ACCESS_WARNING, toolSchema} from '@vonvon/protocol';
 import {providerDecisionProblem} from './settings/DecisionFields';
 import {useProviders} from './settings/GroupDesignSettings';
 import {communicationModes} from './settings/ConversationSlider';
 import type {DecisionConfigurationState} from './settings/useDecisionConfiguration';
-import {Button, IconButton, ChoiceGroup, FormField, InlineNotice} from './reference/components/ui';
+import {Button, IconButton, ChoiceGroup, FormField, InlineNotice, SelectControl} from './reference/components/ui';
 import {Dialog} from './reference/components/ui/Dialog';
 import {SettingsGroup, SettingsRow} from './reference/components/system-settings';
 import {useDraft, useDraftGuard} from './settings/DraftGuard';
 import type {PendingAgentGroups} from './pending-groups';
 import {SettingChoices} from './settings/SettingChoices';
+import {ProviderIcon} from './settings/ProviderBadge';
 import {AgentAvatar} from './AgentAvatar';
 import './setup/join-group.css';
-import {providerUsable} from './setup/provider-state';
+import {SETUP_PROVIDERS, isAcpTool, providerInstalled, providerNames, providerUsable, type SetupProvider} from './setup/provider-state';
 
 type Mode = {kind: 'create'} | {kind: 'existing'} | {kind: 'bind'; group: PendingGroup};
 // One vocabulary for the Bot settings and group setup. Do not preselect a communication mode.
@@ -70,12 +71,12 @@ export function CreationLockNotice({failure}: {failure: CreationFailure}) {
     ? <InlineNotice title="群已建好，但没存上" tone="warning">{failure.message}</InlineNotice>
     : <InlineNotice title="不确定建好没有" tone="warning">{CREATION_UNKNOWN}要重试，关掉这个窗口再建。</InlineNotice>;
 }
-type ProviderTool = 'codex' | 'claude';
+type ProviderTool = SetupProvider;
 /** A setup suggestion is accepted only if the current snapshot says it can run. */
 export function initialGroupProvider(initialProvider?: ProviderTool, tools?: ToolState[]): ProviderTool | undefined {
   const ready = (provider: ProviderTool) => providerUsable(tools?.find(item => item.tool === provider));
   if (initialProvider && ready(initialProvider)) return initialProvider;
-  return (['codex', 'claude'] as const).find(ready);
+  return SETUP_PROVIDERS.find(ready);
 }
 type Props = {snapshot?: DesktopSnapshot; open?: boolean; agent: Agent; pending?: PendingAgentGroups; initialGroup?: PendingGroup; initialProvider?: ProviderTool; tools?: ToolState[]; onClose: () => void; onChanged: (target: {agentId: Agent['id']; chatId: string}) => Promise<void>; onOpenProviders?: () => void; onOpenDecisionModel?: (provider?: string) => void};
 export function JoinGroupDialog({open = true, agent, pending, initialGroup, initialProvider, tools, onClose, onChanged, onOpenProviders, onOpenDecisionModel}: Props) {
@@ -117,6 +118,11 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
   const [pickedTool, setPickedTool] = useState<ProviderTool | undefined>(undefined);
   const ready = (provider: ProviderTool) => providerUsable(tools?.find(item => item.tool === provider));
   const tool = pickedTool ?? initialGroupProvider(initialProvider, tools);
+  const toolState = tool ? tools?.find(item => item.tool === tool) : undefined;
+  const fullOnly = Boolean(toolState?.supportedModes?.length === 1 && toolState.supportedModes[0] === 'full');
+  const defaultPermission: Permission = fullOnly ? 'full' : mode.kind === 'create' ? 'full' : 'qa';
+  const [pickedPermission, setPickedPermission] = useState<Permission | undefined>(undefined);
+  const permission: Permission = fullOnly ? 'full' : (pickedPermission ?? defaultPermission);
   const [conversation, setConversation] = useState<Conversation>();
   /** Set once the user picks 免@ by hand; until then it follows the 沟通方式. */
   const [response, setResponse] = useState<'all' | 'mention'>();
@@ -138,12 +144,12 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
   const freeAt = shownResponse(conversation, response);
   const decisionFresh = open && decisionReady.serial === decisionSerial.current && decisionReady.epoch === decisionOpenEpoch.current;
   const judgeProblem = conversation === 'smart' ? decisionReadError || (!decisionFresh || !decisionView ? '正在读取默认决策模型，请稍候。' : judgeSetupProblem({kind: 'default'}, decisionView.services, providers.map(item => item.id), {kind: 'ready', configuration: decisionView.configuration}, device)) : undefined;
-  const dirty = Boolean(name !== (mode.kind === 'bind' ? mode.group.name : '') || folder || existingDirectory || pickedTool !== undefined || conversation || response);
-  function discard() {setName(''); setFolder(undefined); setExistingDirectory(false); setPickedTool(undefined); setConversation(undefined); setResponse(undefined);}
+  const dirty = Boolean(name !== (mode.kind === 'bind' ? mode.group.name : '') || folder || existingDirectory || pickedTool !== undefined || pickedPermission !== undefined || conversation || response);
+  function discard() {setName(''); setFolder(undefined); setExistingDirectory(false); setPickedTool(undefined); setPickedPermission(undefined); setConversation(undefined); setResponse(undefined);}
   function close() {if (!busy) navigate(() => {active.current = false; onClose();});}
   function switchMode(next: Mode) {
     if (busy) return;
-    navigate(() => {setMode(next); setName(next.kind === 'bind' ? next.group.name : ''); setFolder(undefined); setExistingDirectory(false); setError('');});
+    navigate(() => {setMode(next); setName(next.kind === 'bind' ? next.group.name : ''); setFolder(undefined); setExistingDirectory(false); setPickedPermission(undefined); setError('');});
   }
   async function save() {
     if (busy || mode.kind === 'existing' || locked) return false;
@@ -153,6 +159,7 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
     if (conversation === 'smart' && (decisionReady.serial !== decisionSerial.current || decisionReady.epoch !== decisionOpenEpoch.current)) {setError('正在读取决策模型设置，请稍候。'); return false;}
     if (judgeProblem) {setError(judgeProblem); return false;}
     const picked = sentResponse(mode.kind, conversation, freeAt);
+    const chosenMode = permission !== defaultPermission ? {mode: permission} : {};
     // Explicitly track the host default; older saved groups retain their previous override.
     const decision = conversation === 'smart' ? {judge: {kind: 'default' as const}} : {};
     if (nameProblem) {setError(nameProblem); return false;}
@@ -160,8 +167,8 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
     try {
       const where = {folder: existingDirectory && folder ? {kind: 'existing' as const, folderToken: folder.token} : {kind: 'default' as const}};
       const reply = mode.kind === 'create'
-        ? await client.collaboration({action: 'createProject', agentId: agent.id, name: name.trim(), ...where, tool, conversation, ...picked, ...decision})
-        : await client.run({type: 'bindGroup', agentId: agent.id, groupId: mode.group.chatId, projectName: name.trim(), ...where, tool, conversation, ...picked, ...decision});
+        ? await client.collaboration({action: 'createProject', agentId: agent.id, name: name.trim(), ...where, tool, conversation, ...chosenMode, ...picked, ...decision})
+        : await client.run({type: 'bindGroup', agentId: agent.id, groupId: mode.group.chatId, projectName: name.trim(), ...where, tool, conversation, ...chosenMode, ...picked, ...decision});
       if (!reply || reply.kind !== 'applied') {setError(reply && 'message' in reply && typeof reply.message === 'string' ? reply.message : '操作未完成，请重试。'); return false;}
       const chatId = mode.kind === 'bind' ? mode.group.chatId : 'project' in reply ? reply.project?.chatId : undefined;
       if (!chatId) {
@@ -212,11 +219,40 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
         <SettingsGroup>
           <SettingsRow className="group-choice-row" title="工作目录" trailing={<SettingChoices label="目录来源" disabled={busy} value={existingDirectory ? 'existing' : 'default'} choices={[{value: 'default', label: '自动创建'}, {value: 'existing', label: '选择目录'}]} onChange={value => {setExistingDirectory(value === 'existing'); if(value === 'existing' && !folder) setChoosingDirectory(true);}}/>} />
           {existingDirectory && <button type="button" className="join-directory-field" ref={directoryTrigger} disabled={busy} onClick={() => setChoosingDirectory(true)} aria-label="选择工作目录"><Folder size={16}/><span title={folder?.displayPath}>{folder?.displayPath ?? '搜索目录或输入路径'}</span><ChevronRight size={15}/></button>}
-          <SettingsRow className="group-choice-row" title="Provider" trailing={<SettingChoices<ProviderTool | ''> label="执行工具" disabled={busy} value={tool ?? ''} choices={[{value: 'codex', label: 'Codex', disabled: !ready('codex')}, {value: 'claude', label: 'Claude', disabled: !ready('claude')}]} onChange={value => {if ((value === 'codex' || value === 'claude') && ready(value)) setPickedTool(toolSchema.parse(value));}}/>} />
-          {(!tool || !ready(tool)) && <SettingsRow title="Provider 尚未就绪" description={tool ? `当前选择不可用：${configureProvider(device, tool)}或选别的 Provider。` : `请先${onDevice(device, '安装 Codex 或 Claude')} 并配置好（账号或自定义 API 都行）。`} trailing={onOpenProviders && <Button disabled={busy} onClick={onOpenProviders}>设置 Provider</Button>}/>}
-          {mode.kind === 'bind' && <SettingsRow title="权限" value="只读（不联网）" />}
-          {/* 新建的群默认就是完全访问（devices-ui-2 4.10），在这里说出来并带上第 15 节的警示。 */}
-          {mode.kind === 'create' && <SettingsRow title="权限" value="完全访问" description={FULL_ACCESS_WARNING} />}
+          <SettingsRow className="group-choice-row" title="Provider" trailing={<SelectControl<ProviderTool | ''>
+            label="执行工具"
+            presentation="dropdown"
+            className="join-group-provider-select"
+            disabled={busy}
+            value={tool ?? ''}
+            getOptionIcon={value => value ? <ProviderIcon provider={value} size={15}/> : null}
+            options={[
+              ...(!tool ? [{value: '' as const, label: '暂无可用 Provider', disabled: true}] : []),
+              ...SETUP_PROVIDERS.filter(id => id === 'codex' || id === 'claude' || providerInstalled(tools?.find(item => item.tool === id)) || id === tool).map(id => ({value: id, label: ready(id) ? providerNames[id] : `${providerNames[id]}（未就绪）`, disabled: !ready(id)})),
+            ]}
+            onChange={value => {if (value && SETUP_PROVIDERS.includes(value as SetupProvider) && ready(value as SetupProvider)) setPickedTool(toolSchema.parse(value));}}
+          />} />
+          {(!tool || !ready(tool)) && <SettingsRow title="Provider 尚未就绪" description={tool ? `当前选择不可用：${configureProvider(device, tool)}或选别的 Provider。` : `请先${onDevice(device, '安装并配置好一个 Provider')}。`} trailing={onOpenProviders && <Button disabled={busy} onClick={onOpenProviders}>设置 Provider</Button>}/>}
+          <SettingsRow
+            className="group-choice-row"
+            title="权限"
+            description={permission === 'full'
+              ? (tool && fullOnly ? `${providerNames[tool]} 暂不支持只读或工作区沙箱，将使用「完全访问」。${FULL_ACCESS_WARNING}` : FULL_ACCESS_WARNING)
+              : permission === 'write'
+                ? '能改工作区里的文件，工作区外写入会被拦住。'
+                : (tool && isAcpTool(tool) ? '只读：仅查看与回答，不修改工作区文件（不限制联网）。' : '只读（不联网）：仅查看与回答，不修改工作区文件。')}
+            trailing={<SettingChoices<Permission>
+              label="执行权限"
+              disabled={busy}
+              value={permission}
+              choices={[
+                {value: 'qa', label: '只读', disabled: fullOnly},
+                {value: 'write', label: '工作区可写', disabled: fullOnly},
+                {value: 'full', label: '完全访问'},
+              ]}
+              onChange={value => setPickedPermission(value)}
+            />}
+          />
         </SettingsGroup>
         <FormField label="沟通方式">
           <ChoiceGroup<Conversation | ''> label="沟通方式" aria-required disabled={busy} value={conversation ?? ''} options={conversationsFor(mode.kind === 'bind' && mode.group.topic === true)} onChange={value => {if (value) {setConversation(value); setResponse(picked => keptResponse(value, picked));}}} />

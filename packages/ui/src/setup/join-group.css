@@ -21,6 +21,7 @@
 .join-group-flow .ss-section{margin:0}
 .join-group-flow .ss-row{min-height:48px;padding:8px 16px}
 .join-group-flow .ss-row__value{overflow-wrap:anywhere}
+.join-group-provider-select{min-width:190px;max-width:260px}
 .join-group-flow .ss-row .setting-choices{width:auto;display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border:1px solid var(--color-border);border-radius:8px;background:var(--color-surface-muted)}
 .join-group-flow .ss-row .setting-choice>span{min-height:28px;padding:4px 10px;border:1px solid transparent;background:transparent;border-radius:5px;font-size:12px;font-weight:400;white-space:nowrap}
 .join-group-flow .ss-row .setting-choice input:checked+span{background:var(--color-surface);border-color:var(--color-border);box-shadow:var(--shadow-xs);color:var(--color-text);font-weight:500}

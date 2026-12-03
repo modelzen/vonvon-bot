@@ -123,3 +123,10 @@ it('uses each hosted provider key state instead of the TypeSafe key state', () =
   expect(providerDecisionProblem({kind: 'decision', provider: 'vercel', model: 'typesafe-ai/jev'}, [codex], props.services)).toBeUndefined();
   expect(providerDecisionProblem({kind: 'decision', provider: 'custom', model: 'jev-latest'}, [codex], props.services)).toContain('接口地址');
 });
+it('accepts tool-less Antigravity judging when available and rejects unsupported DSH even when installed', () => {
+  const agy = {id: 'antigravity-acp', displayName: 'Antigravity'};
+  const dsh = {id: 'dsh-acp', displayName: 'DeepSeek Harness'};
+  expect(providerDecisionProblem({kind: 'llm', backend: 'antigravity-acp', model: 'gemini-3-flash'}, [codex, agy], services)).toBeUndefined();
+  expect(providerDecisionProblem({kind: 'llm', backend: 'antigravity-acp', model: 'gemini-3-flash'}, [codex], services)).toContain('不可用');
+  expect(providerDecisionProblem({kind: 'llm', backend: 'dsh-acp', model: 'deepseek/deepseek-reasoner'}, [codex, dsh], services)).toContain('暂不支持作为决策模型');
+});

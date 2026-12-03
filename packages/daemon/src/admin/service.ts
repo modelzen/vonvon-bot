@@ -13,8 +13,9 @@ import type { HostSettings } from './settings-types';
 import type { AdminSettingsReadOp } from './ipc';
 import { CodexSetupService, type CodexSetup } from '../agent/codex-appserver/setup';
 import { shutdownResidentClients } from '../agent/codex-appserver/client-pool';
+import { closeAllAcpJudgeProcesses } from '../agent/acp/judge-process';
 import { compareCodexVersions, parseCodexVersion } from '../agent/codex-appserver/version';
-import { fetchUsageBundle } from '../agent/usage';
+import { fetchUsageBundle, type UsageBackendId } from '../agent/usage';
 import { stopClaudeLocalStats } from '../agent/claude-agent/local-stats';
 import { parseJoinedGroups, parseGroupMembers, type GroupMembers, type AdminGroupOp, type BindGroupInput, type JoinedGroups } from './groups';
 import { voiceView } from '../voice/view';
@@ -133,7 +134,7 @@ export interface AdminService {
   executeSchedule?(botId: string, actor: ScheduleActor, request: ScheduleRequest): Promise<ScheduleReply>;
   /** The project library (admin/library.ts): its workspace is changed only through here. */
   library?: HostLibrary;
-  accountUsage(force: boolean, backend?: 'codex-appserver' | 'claude-agent'): Promise<AccountUsageBundle>;
+  accountUsage(force: boolean, backend?: UsageBackendId): Promise<AccountUsageBundle>;
   settings?: HostSettings;
   codexSetup?(opts?: { refresh?: boolean }): Promise<CodexSetup>;
   close?(): Promise<void>;
@@ -476,7 +477,7 @@ export interface AdminBackendCatalogEntry {
 
 /** daemon/预览两种进程形态的差异全部收进这几个注入点；读路径完全同源。 */
 export interface AdminServiceDeps {
-  fetchAccountUsage?: (force: boolean, backend?: 'codex-appserver' | 'claude-agent') => Promise<AccountUsageBundle>;
+  fetchAccountUsage?: (force: boolean, backend?: UsageBackendId) => Promise<AccountUsageBundle>;
   applyBotActivation?: (appId: string, enabled: boolean) => Promise<void>;
   executeSettingsRead?: (botId: string, op: AdminSettingsReadOp) => Promise<unknown>;
   codexTools?: CodexSetupService;
@@ -698,7 +699,7 @@ export function createAdminService(deps: AdminServiceDeps = {}): AdminService {
       closing ??= (async () => {
         owners.retain(new Set());
         await Promise.allSettled([...inFlightUsage]);
-        const results = await Promise.allSettled([codexTools.close(), shutdownResidentClients(), stopClaudeLocalStats()]);
+        const results = await Promise.allSettled([codexTools.close(), shutdownResidentClients(), closeAllAcpJudgeProcesses(), stopClaudeLocalStats()]);
         for (const result of results) if (result.status === 'rejected') throw result.reason;
       })();
       return closing;

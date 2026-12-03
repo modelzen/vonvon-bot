@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { collaborationReplySchema, conversationToMode, projectRecordSchema, type CollaborationRequest, type CollaborationReply } from '@vonvon/protocol';
+import { collaborationReplySchema, conversationToMode, projectRecordSchema, toolToBackendId, type CollaborationRequest, type CollaborationReply } from '@vonvon/protocol';
 import { SMART_NO_MENTION } from '../../admin/groups';
 import type { AdminService } from '../../admin/service';
 import type { CollaborationRequest as ServiceRequest } from '../../admin/collaboration';
@@ -70,13 +70,15 @@ const claudeQuotaGaps = (login: string): Record<UsageErrorKind, string> => ({
 export async function collaborationRpc(service: AdminService, directory: DirectoryBrowser, request: CollaborationRequest, invitee?: GroupInvitee): Promise<RpcOutcome<CollaborationReply>> {
   if (request.action === 'providerModels') {
     const result = await discoverProviderModels(request.backend, undefined, request.refresh);
-    return { kind: 'read', value: collaborationReplySchema.parse({ kind: 'providerModels', backend: request.backend, state: result.models.length ? 'ready' : 'unavailable', models: result.models, ...(result.message ? { message: result.message } : {}) }) };
+    return { kind: 'read', value: collaborationReplySchema.parse({ kind: 'providerModels', backend: request.backend, state: result.models.length ? 'ready' : 'unavailable', models: result.models, ...(result.message ? { message: result.message } : {}), ...(result.note ? { note: result.note } : {}) }) };
   }
   if (request.action === 'usage') {
-    const claude = request.backend === 'claude-agent';
-    const provider = claude ? 'Claude' : 'Codex';
+    const backend = request.backend ?? 'codex-appserver';
+    const claude = backend === 'claude-agent';
+    const antigravity = backend === 'antigravity-acp';
+    const provider = claude ? 'Claude' : antigravity ? 'Antigravity' : 'Codex';
     try {
-      const data = await service.accountUsage(request.force, request.backend ?? 'codex-appserver');
+      const data = await service.accountUsage(request.force, backend);
       const { unavailable: gap, ...usage } = data.usage;
       const unavailable = claude && gap ? { reason: gap, message: claudeQuotaGaps(toolCommand('claude'))[gap] } : undefined;
       return { kind: 'read', value: collaborationReplySchema.parse({ kind: 'usage', data: { ...data, usage: { ...usage, ...(unavailable ? { unavailable } : {}) } } }) };
@@ -86,6 +88,11 @@ export async function collaborationRpc(service: AdminService, directory: Directo
         'api-key-mode': '当前 Claude 用的是 API 接入，没有订阅额度可读。',
         'need-relogin': `Claude 的订阅凭据过期了，在终端运行 \`${toolCommand('claude')}\` 更新配置后再看。`,
         transient: '暂时无法读取 Claude 用量，请稍后重试。',
+      } : antigravity ? {
+        'no-auth': '这台设备上未找到 Antigravity CLI 或尚未登录，看不到账号额度。',
+        'api-key-mode': '当前 Antigravity 接入模式暂无法读取账号额度。',
+        'need-relogin': 'Antigravity 的登录凭据已失效，请在终端运行 `agy acp --login` 登录后再看。',
+        transient: '暂时无法读取 Antigravity 额度，请稍后重试。',
       } : usageErrorMessages(`${toolCommand('codex')} login`);
       throw new RpcError(error instanceof UsageError ? 'usage_unavailable' : 'operation_failed', error instanceof UsageError ? messages[error.kind] : `读取 ${provider} 用量失败`);
     }
@@ -95,7 +102,7 @@ export async function collaborationRpc(service: AdminService, directory: Directo
   let operation: ServiceRequest;
   if (request.action === 'createProject') {
     if (request.conversation === 'smart' && request.response !== undefined) throw new RpcError('invalid_request', `${SMART_NO_MENTION}。`);
-    operation = { action: 'createProject', requestId: randomUUID(), name: request.name, ...(invitee ? { invitee } : {}), ...(request.project ? { project: request.project } : {}), kind: conversationToMode(request.conversation), ...(request.judge ? {judge:request.judge} : {}), ...(request.response ? { noMention: request.response === 'all' } : {}), backend: request.tool === 'codex' ? 'codex-appserver' : 'claude-agent', ...(request.folder.kind === 'existing' ? { directory: await directory.resolve(request.folder.folderToken) } : {}) };
+    operation = { action: 'createProject', requestId: randomUUID(), name: request.name, ...(invitee ? { invitee } : {}), ...(request.project ? { project: request.project } : {}), kind: conversationToMode(request.conversation), ...(request.mode ? { mode: request.mode } : {}), ...(request.judge ? {judge:request.judge} : {}), ...(request.response ? { noMention: request.response === 'all' } : {}), backend: toolToBackendId(request.tool), ...(request.folder.kind === 'existing' ? { directory: await directory.resolve(request.folder.folderToken) } : {}) };
   } else if (request.action === 'editProject') {
     operation = { action: 'editProject', projectName: request.projectName, chatId: request.groupId, expectedRevision: request.expectedRevision, ...(request.folderToken ? { directory: await directory.resolve(request.folderToken) } : {}), ...(request.project ? { project: request.project } : {}), ...(request.conversation ? { kind: conversationToMode(request.conversation) } : {}), ...(request.enabled !== undefined ? { enabled: request.enabled } : {}) };
   } else {

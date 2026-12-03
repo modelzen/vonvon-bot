@@ -15,7 +15,7 @@ import { createLibraryProject, projectWithMainFolder, readLibrary, resolveDirect
 import { directoryContext, legacyDirectoryProblems } from './directory-audit';
 import { DirectoryError, directoryError } from '../config/directory-errors';
 import type { PermissionMode } from '../agent/types';
-import { TIER_NETWORK } from '../agent/permission';
+import { permissionTable, tierEffect } from '../agent/permission';
 import { DEFAULT_BACKEND_ID, effectiveDefaultBackend, isBackendEntryInstalled } from '../agent';
 import { catalogById, isInstallable, projectCreatableBackends } from '../agent/catalog';
 import { setAnnouncement } from './announcement';
@@ -37,6 +37,9 @@ export function assertBackendUsable(backend: string | undefined, mode: Permissio
   const entry = catalogById(backend);
   if (entry && isInstallable(entry)) {
     throw new Error(`「${entry.displayName}」尚未下载——请到 Web 控制台「后端 Agent」页点「下载」装好后，再回卡片选用。`);
+  }
+  if (entry && entry.dep.kind === 'external-cli' && (!entry.supportedModes || entry.supportedModes.includes(mode))) {
+    throw new Error(`「${entry.displayName}」尚未在本机安装或未找到可执行文件：${entry.dep.detectHint}`);
   }
   throw new Error(`所选后端「${backend}」当前不可用（未下载或不支持该权限档），请回卡片重新选择`);
 }
@@ -256,7 +259,7 @@ export async function createProject(channel: Pick<LarkChannel, 'rawClient'>, req
   await assertBotIdentity(input.bot);
   const initialSettings = await prepareNewGroupSettings({backend, kind:input.kind, judge:input.judge});
   const row = { ...initialSettings, createdAt: Date.now(), origin: 'created' as const, mode, backend,
-    network: TIER_NETWORK[mode], creationRequestId: input.requestId,
+    network: tierEffect(permissionTable(backend), mode).network, creationRequestId: input.requestId,
     ...(input.requestSignature === undefined ? {} : { creationRequestSignature: input.requestSignature }) };
   const noMention = entryNoMention(input);
 
@@ -381,13 +384,14 @@ export async function joinExistingGroup(channel: LarkChannel, request: JoinGroup
     }
     const binding = await bindProject({ name, chatId: input.chatId,
       cwd: existingPath ? { kind: 'existing', path: cwd } : { kind: 'default', legacyPath: cwd, allocatedPath: scope.allocatedPath }, defaultBackend,
-      backend: input.backend ?? defaultBackend, kind: input.kind, noMention: entryNoMention(input), ...(project ? { project } : {}) }, async previous => {
+      backend: input.backend ?? defaultBackend, kind: input.kind, noMention: entryNoMention(input), ...(input.mode !== undefined ? { mode: input.mode } : {}), ...(project ? { project } : {}) }, async previous => {
       assertBackendUsable(input.backend, mode);
       const restored = existingPath || scope.allocatedPath ? undefined : await restorableDirectory(previous, location.dataRoot, root);
       const settings = initialSettings ?? await prepareNewGroupSettings({backend:input.backend || defaultBackend,kind:input.kind,judge:input.judge});
       const chosen = workspace ?? (existingPath ? await admitExistingDirectory(existingPath, location.dataRoot) : restored ?? await scope.prepareDefault());
+      const resolvedBackend = input.backend || defaultBackend;
       return { ...chosen, ...settings, createdAt: Date.now(), origin: 'joined', addedBy: input.addedBy,
-        mode, backend: input.backend || defaultBackend, network: TIER_NETWORK[mode] };
+        mode, backend: resolvedBackend, network: tierEffect(permissionTable(resolvedBackend), mode).network };
     }, location);
     await retireBoundPendingGroup(pendingGroupsFile(location.file), binding.project.chatId);
     return binding;

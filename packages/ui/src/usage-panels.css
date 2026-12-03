@@ -1,7 +1,16 @@
 /* The 此刻 usage panels, shared with the share card: laid out by their own width, not the window's. */
 .usage-board{--usage-tint:var(--color-accent);container-type:inline-size;min-width:0}
 .usage-board[data-provider=claude]{--usage-tint:#c96442}
+.usage-board[data-provider=antigravity]{--usage-tint:#3b82f6}
 .usage-board[data-provider=jev]{--usage-tint:#5b47c9}
+.usage-board--quota-only{display:grid;gap:14px}
+.usage-board-quota-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px}
+.usage-board-quota-head strong{font-weight:600;color:var(--color-text)}
+.usage-board-quota-head span{font-size:10px;color:var(--color-text-tertiary);white-space:nowrap}
+.usage-board-quota-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.usage-board-quota-group{display:grid;gap:12px;padding:14px 16px;border:1px solid var(--color-border);border-radius:10px;background:var(--color-surface-muted);min-width:0}
+.usage-board-quota-group h3{margin:0;font-size:12px;font-weight:600;color:var(--color-text)}
+.usage-board-quota-windows{display:grid;gap:12px}
 .usage-board-top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:22px 28px;align-items:start}
 .usage-board-top:has(>.usage-board-side){grid-template-columns:minmax(0,1fr) auto 210px}
 .usage-board-top>.usage-board-empty{grid-column:1/3}

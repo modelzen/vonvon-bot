@@ -58,6 +58,10 @@ export interface ModelInfo {
   isDefault: boolean;
   hidden: boolean;
   serviceTiers?: { id: string; name: string; description: string }[];
+  /** Optional native origin tag (e.g. `来自 Codex config.toml`). */
+  source?: string;
+  /** Optional model maker/vendor for grouping (e.g. `OpenAI`, `Anthropic`, `Google`). */
+  vendor?: string;
 }
 
 /** A past agent session, for the "恢复历史会话" picker (codex: thread/list). */
@@ -395,7 +399,7 @@ export interface StartThreadOptions {
   /** let the sandboxed agent's shell reach the network (qa/write only; full is
    * always networked). Default false. */
   network?: boolean;
-  /** Validated provider-native group permission settings; only Claude consumes them. */
+  /** Validated provider-native group permission settings; Claude and native-permission ACP backends consume them. */
   native?: Readonly<Record<string, unknown>>;
 }
 
@@ -684,4 +688,8 @@ export interface AgentBackend {
   /** The model list this backend already holds, synchronously; undefined when it has none. Never
    * fetches: the judge path must not wait for `model/list`. */
   peekModels?(): ModelInfo[] | undefined;
+  /** Most recent sanitized model-discovery failure detail, so callers never swallow errors. */
+  lastModelError?(): string | undefined;
+  /** Non-fatal provider catalog guidance (e.g., Codex custom model_provider routing note). */
+  lastModelNote?(): string | undefined;
 }

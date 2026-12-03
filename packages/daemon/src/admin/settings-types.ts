@@ -162,6 +162,7 @@ export interface SessionSections {
 export interface HostSections {
   execution: {
     codexBin: string | null;
+    providerBins?: Record<string, string | null>;
   };
   judge: JudgeModels;
 }
@@ -276,6 +277,7 @@ export interface HostSettingsView {
   sections: Sections<HostSections>;
   runtime: {
     codexBin: string | null;
+    providerBins?: Record<string, string | null>;
     fallbackCwd: string;
     platform: string;
   };
@@ -290,7 +292,10 @@ type SectionEdit<S, M> = {
   };
 }[keyof M];
 /** What a save may set in a group's settings: the view's `permission.guestMode` is output only. */
-type ProjectEdits = Omit<ProjectSections, 'permission'> & { permission: Pick<ProjectSections['permission'], 'mode' | 'custom'> };
+type ProjectEdits = Omit<ProjectSections, 'permission' | 'modelAccess'> & {
+  permission: Pick<ProjectSections['permission'], 'mode' | 'custom'>;
+  modelAccess: ProjectSections['modelAccess'] & { confirmFullAccess?: boolean };
+};
 type AgentEdits = Omit<AgentSections, 'titles'> & { titles: { policy: GlobalTitlePolicy; byBackend?: Record<string, TitlePolicy> } };
 export type BotSettingsEdit = SectionEdit<AgentSettingsView['scope'], AgentEdits> | SectionEdit<ProjectSettingsView['scope'], ProjectEdits> | SectionEdit<SessionSettingsView['scope'], SessionSections>;
 export type SettingsEdit = BotSettingsEdit | SectionEdit<HostSettingsView['scope'], HostSections>;
@@ -385,6 +390,7 @@ export interface ModelCatalog {
   source: 'backend-provided';
   observedAt: string;
   error?: string;
+  note?: string;
   titleEfforts: ReasoningEffort[];
 }
 export interface SettingsCommitOptions { beforeCommit?: () => void; notAfter?: number }

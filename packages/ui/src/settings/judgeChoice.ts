@@ -1,5 +1,6 @@
-import {decisionApiProviderLabel, isKnownJudgeSelection, type DecisionModelsView, type JudgeSelection, type JudgeSelectionView, type ModelCatalog} from '@vonvon/protocol';
+import {backendLabel, decisionApiProviderLabel, isKnownJudgeSelection, type DecisionModelsView, type JudgeSelection, type JudgeSelectionView, type ModelCatalog} from '@vonvon/protocol';
 import {MEANWHILE} from '../management/secretsModel';
+import {isDecisionApiProvider} from './decision-helpers';
 
 export type JudgeChoiceOption = {value: string; label: string; selection?: JudgeSelection; disabled?: boolean};
 export function judgeChoiceOptions(input: {
@@ -60,7 +61,7 @@ export function judgeLabel(selection: JudgeSelectionView, decisionModels?: Decis
   if (!isKnownJudgeSelection(selection)) return '这个版本的网页不认识的设置';
   switch (selection.kind) {
     case 'default': return '各后端的默认小模型';
-    case 'provider': return `${selection.provider === 'codex-appserver' ? 'Codex' : selection.provider === 'claude-agent' ? 'Claude' : decisionApiProviderLabel(selection.provider)}（跟随决策模型页配置）`;
+    case 'provider': return `${isDecisionApiProvider(selection.provider) ? decisionApiProviderLabel(selection.provider) : backendLabel(selection.provider)}（跟随决策模型页配置）`;
     case 'llm': return `${selection.model}${selection.effort ? `（推理强度 ${selection.effort}）` : ''}`;
     case 'decision': {
       const service = decisionModels?.find(service => service.provider === selection.provider);

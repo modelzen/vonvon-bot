@@ -1,5 +1,5 @@
 import {beforeEach, expect, it, vi} from 'vitest';
-import type {AgentId, ModelCatalog} from '@vonvon/protocol';
+import {BUILTIN_BACKEND_IDS, NATIVE_JUDGE_BACKEND_IDS, type AgentId, type ModelCatalog} from '@vonvon/protocol';
 import {useBotModelCatalogs} from '../src/settings/useBotModelCatalogs';
 
 type Effect = {deps?: unknown[]; cleanup?: () => void};
@@ -11,18 +11,27 @@ vi.mock('react', async original => ({...await original<typeof import('react')>()
   useEffect: (effect: () => (() => void) | void, deps?: unknown[]) => {const i = h.ei++; const old = h.effects[i]; if (old?.deps && deps && old.deps.length === deps.length && deps.every((item, index) => Object.is(item, old.deps![index]))) return; h.pending.push(() => {old?.cleanup?.(); h.effects[i] = {deps, cleanup: effect() || undefined};});},
 }));
 vi.mock('../src/client-context', () => ({useClient: () => h.client}));
-const codex = 'codex-appserver'; const claude = 'claude-agent';
+const codex = 'codex-appserver'; const claude = 'claude-agent'; const agy = 'antigravity-acp'; const dsh = 'dsh-acp';
 function catalog(backend: string, state: ModelCatalog['state'] = 'ready', model = 'fixture'): ModelCatalog {return {backend, state, source: 'backend-provided', observedAt: 1, titleEfforts: ['low'], models: [{id: model, displayName: model, description: '', hidden: false, isDefault: true, defaultEffort: 'low', supportedEfforts: ['low']}]};}
 function render(botId = 'cli_one', purpose: 'titles' | 'comments' = 'titles') {h.si = h.ri = h.mi = h.ei = 0; const result = useBotModelCatalogs(botId as AgentId, purpose); for (const effect of h.pending.splice(0)) effect(); return result;}
 async function flush() {for (let i = 0; i < 12; i++) await Promise.resolve();}
 function deferred<T>() {let resolve!: (value: T) => void; const promise = new Promise<T>(done => {resolve = done;}); return {promise, resolve};}
 beforeEach(() => {h.state = []; h.refs = []; h.memos = []; h.effects = []; h.pending = []; vi.clearAllMocks();});
 
-it('queries both native Providers with the Bot and purpose and preserves fallback catalogs', async () => {
+it('queries only tool-less title providers for titles and all builtin providers for comments', async () => {
   h.client.settings.mockImplementation(async ({query}) => ({kind: 'models', catalog: catalog(query.backend, query.backend === codex ? 'fallback' : 'ready')}));
-  render(); await flush();
-  expect(h.client.settings.mock.calls).toEqual([[{type: 'models', query: {botId: 'cli_one', backend: codex, purpose: 'titles'}}], [{type: 'models', query: {botId: 'cli_one', backend: claude, purpose: 'titles'}}]]);
-  expect(render().catalogs[codex]?.state).toBe('fallback'); expect(render().catalogs[claude]?.state).toBe('ready');
+  render('cli_one', 'titles'); await flush();
+  expect(h.client.settings.mock.calls).toEqual(NATIVE_JUDGE_BACKEND_IDS.map(backend => [{type: 'models', query: {botId: 'cli_one', backend, purpose: 'titles'}}]));
+  const current = render('cli_one', 'titles');
+  expect(current.catalogs[codex]?.state).toBe('fallback');
+  expect(current.catalogs[claude]?.state).toBe('ready');
+  expect(current.catalogs[agy]?.state).toBe('ready');
+  expect(current.catalogs[dsh]).toBeUndefined();
+
+  h.client.settings.mockClear();
+  render('cli_one', 'comments'); await flush();
+  expect(h.client.settings.mock.calls).toEqual(BUILTIN_BACKEND_IDS.map(backend => [{type: 'models', query: {botId: 'cli_one', backend, purpose: 'comments'}}]));
+  expect(render('cli_one', 'comments').catalogs[dsh]?.state).toBe('ready');
 });
 
 it('isolates a new Bot and purpose from late old replies', async () => {
@@ -32,7 +41,7 @@ it('isolates a new Bot and purpose from late old replies', async () => {
   old.resolve({kind: 'models', catalog: catalog(codex, 'ready', 'old-title')}); await flush();
   expect(render('cli_two', 'comments').catalogs[codex]?.models[0]?.id).toBe('new-bot-comment');
   expect(render('cli_two', 'comments').catalogs[claude]?.models[0]?.id).toBe('new-bot-comment');
-  expect(h.client.settings.mock.calls.slice(-2).every(([request]) => request.query.botId === 'cli_two' && request.query.purpose === 'comments')).toBe(true);
+  expect(h.client.settings.mock.calls.slice(-BUILTIN_BACKEND_IDS.length).every(([request]) => request.query.botId === 'cli_two' && request.query.purpose === 'comments')).toBe(true);
 });
 
 it('isolates title and comment catalogs for the same Bot', async () => {
@@ -47,14 +56,16 @@ it('isolates title and comment catalogs for the same Bot', async () => {
 });
 
 it('refreshes the same purpose and ignores superseded requests and unmount replies', async () => {
-  const old = deferred<unknown>(); h.client.settings.mockReturnValueOnce(old.promise).mockReturnValueOnce(old.promise).mockImplementation(async ({query}) => ({kind: 'models', catalog: catalog(query.backend, 'ready', 'refreshed')}));
+  const old = deferred<unknown>();
+  for (let i = 0; i < NATIVE_JUDGE_BACKEND_IDS.length; i++) h.client.settings.mockReturnValueOnce(old.promise);
+  h.client.settings.mockImplementation(async ({query}) => ({kind: 'models', catalog: catalog(query.backend, 'ready', 'refreshed')}));
   render(); await render().refresh();
   old.resolve({kind: 'models', catalog: catalog(codex, 'ready', 'late')}); await flush();
   expect(render().catalogs[codex]?.models[0]?.id).toBe('refreshed');
   const late = deferred<unknown>(); h.client.settings.mockReturnValue(late.promise); const refresh = render().refresh();
   for (const effect of h.effects) effect.cleanup?.();
   late.resolve({kind: 'models', catalog: catalog(codex, 'ready', 'unmounted')}); await refresh;
-  expect(h.state[0]).toEqual({});
+  expect((h.state[0] as Record<string, ModelCatalog>)[codex]?.models[0]?.id).toBe('refreshed');
 });
 
 it('contains each Provider failure and rejects a mismatched Provider reply', async () => {

@@ -1,4 +1,4 @@
-import type {SetupProvider} from './provider-state';
+import {SETUP_PROVIDERS, type SetupProvider} from './provider-state';
 import {GlowButton} from '../GlowButton';
 import {RefreshCw} from 'lucide-react';
 import {useState, type ReactNode} from 'react';
@@ -75,16 +75,17 @@ export function SetupChecklist({snapshot, ready, busy, run, onRegister, onOpenPr
     }
   }
   function stepRow(step: SetupStep, index: number, agentId?: AgentId) {
+    const stepProvider = SETUP_PROVIDERS.includes(step.id as SetupProvider) ? (step.id as SetupProvider) : undefined;
     return <SettingsRow key={step.id} title={`${index + 1}. ${step.title}`}
       description={stepDescription(step)}
       trailing={<span className="setup-step-trailing">
         <StatusBadge tone={step.tone}>{step.status}</StatusBadge>
         {step.actions.map(action => action.kind === 'serviceRecheck'
           ? <IconButton key={action.kind + action.label} size="sm" variant="ghost" label={action.label} title={action.label}
-            loading={working === `${agentId ?? 'tools'}:${action.kind}`} disabled={busy || !ready} onClick={() => void act(action, agentId, step.id === 'codex' || step.id === 'claude' ? step.id : undefined)}><RefreshCw size={15} strokeWidth={1.7} aria-hidden="true"/></IconButton>
+            loading={working === `${agentId ?? 'tools'}:${action.kind}`} disabled={busy || !ready} onClick={() => void act(action, agentId, stepProvider)}><RefreshCw size={15} strokeWidth={1.7} aria-hidden="true"/></IconButton>
           : <Button key={action.kind + action.label} size="sm" variant={action.kind === 'serviceInstall' && action.primary ? 'primary' : undefined}
           loading={working === `${agentId ?? 'tools'}:${action.kind}` || (action.kind === 'claudeLogin' && claudeLogin.checking)}
-          disabled={busy || !ready} onClick={() => void act(action, agentId, step.id === 'codex' || step.id === 'claude' ? step.id : undefined)}>{action.label}</Button>)}
+          disabled={busy || !ready} onClick={() => void act(action, agentId, stepProvider)}>{action.label}</Button>)}
       </span>}/>;
   }
   // A remote device's tool steps say 「X」 where toolSteps says 本机 (review 244, as on the 状态与诊断 page).
@@ -92,7 +93,7 @@ export function SetupChecklist({snapshot, ready, busy, run, onRegister, onOpenPr
   const tools = {...toolState, steps: toolStepsOn(where, toolState.steps)};
   const linux = snapshot.application.platform === 'linux' ? linuxSteps(snapshot.tools) : [];
   const toolContent = <>
-    <SettingsGroup label={compact ? '模型工具' : '后端'} footer="Codex 或 Claude 至少需要一个可用。"
+    <SettingsGroup label={compact ? '模型工具' : '后端'} footer="至少需要一个可用的 Provider。"
       action={<StatusBadge tone={tools.ready ? 'success' : 'warning'} variant="pill">{tools.ready ? '可以用了' : compact ? '需要准备' : '还没有能用的后端'}</StatusBadge>}>
       {tools.steps.map((step, index) => stepRow(step, index))}
     </SettingsGroup>
@@ -118,7 +119,7 @@ export function SetupChecklist({snapshot, ready, busy, run, onRegister, onOpenPr
       </SettingsGroup>;
     })}
     {compact && !botsOnly && <details className="welcome-setup__tools" open={snapshot.agents.length > 0 ? true : undefined}>
-      <summary><span>工具与后台运行</span><StatusBadge tone={tools.ready ? 'success' : 'neutral'}>{tools.ready ? '模型工具已就绪' : 'Codex、Claude 与自动运行'}</StatusBadge></summary>
+      <summary><span>工具与后台运行</span><StatusBadge tone={tools.ready ? 'success' : 'neutral'}>{tools.ready ? '模型工具已就绪' : 'Provider 与自动运行'}</StatusBadge></summary>
       <div>{toolContent}</div>
     </details>}
     {!compact && !botsOnly && <SettingsGroup label={snapshot.agents.length ? '再注册一个 Bot' : '第一步'}>

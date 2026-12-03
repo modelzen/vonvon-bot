@@ -2,7 +2,10 @@ import {beforeEach, expect, it, vi} from 'vitest';
 import {isValidElement, type ReactElement, type ReactNode} from 'react';
 import type {Agent, DesktopSnapshot, EnvironmentReply, EnvironmentToolState, ToolState} from '@vonvon/protocol';
 import {ProviderManager, ProviderPreparation, ProviderSetup} from '../src/setup/ProviderSetup';
+import {ProviderIcon, VendorMark} from '../src/settings/ProviderBadge';
+import {EffortSliderPill} from '../src/settings/MagpieModelPicker';
 import {WelcomeSetup} from '../src/setup/WelcomeSetup';
+import {renderToStaticMarkup} from 'react-dom/server';
 
 type Provider = 'codex' | 'claude';
 type Element = ReactElement<Record<string, any>>;
@@ -466,4 +469,45 @@ it.each(['homebrew', 'explicit'] as const)('does not install a managed Codex ove
   if (source === 'explicit') expect(() => button(manager, '卸载托管副本')).toThrow();
   expect(manager.some(node => node.props.children === '请按原安装方式更新')).toBe(true);
   expect(harness.installProvider).not.toHaveBeenCalled();
+});
+
+it('renders official Antigravity and DeepSeek Harness brand SVGs, omits ACP labels, shows multi-tier permissions, and omits effort signal bars', () => {
+  expect(renderToStaticMarkup(<ProviderIcon provider="antigravity-acp" size={24}/>)).toContain('./agent-icons/antigravity.svg');
+  expect(renderToStaticMarkup(<ProviderIcon provider="dsh-acp" size={24}/>)).toContain('./agent-icons/deepseek-harness.svg');
+  expect(renderToStaticMarkup(<VendorMark vendor="Google" fallbackProvider="antigravity-acp" size={16}/>)).toContain('./agent-icons/antigravity.svg');
+  expect(renderToStaticMarkup(<VendorMark vendor="Anthropic" fallbackProvider="antigravity-acp" size={16}/>)).toContain('./agent-icons/claude-code.svg');
+  expect(renderToStaticMarkup(<VendorMark vendor="DeepSeek" fallbackProvider="dsh-acp" size={16}/>)).toContain('./agent-icons/deepseek-harness.svg');
+
+  const data = snapshot([
+    {tool: 'antigravity', backendId: 'antigravity-acp', supportedModes: ['qa', 'write', 'full'], installation: 'installed', authentication: 'signedIn', version: '1.5.22'},
+    {tool: 'dsh', backendId: 'dsh-acp', supportedModes: ['qa', 'write', 'full'], installation: 'installed', authentication: 'signedIn', version: '0.2.2-rc.5'},
+  ]);
+  const manager = renderManager({snapshot: data, ready: true, busy: false, run});
+  const managerText = JSON.stringify(manager);
+  expect(managerText).not.toContain('ACP');
+  expect(managerText).not.toContain('仅完全访问');
+  expect(managerText).not.toContain('OpenCode');
+
+  resetRender();
+  const agyDetail = nodes(ProviderPreparation({provider: 'antigravity', snapshot: data, ready: true, busy: false, run, management: true}));
+  expect(installationInfo(agyDetail, '模型来源')).toBe('Provider 原生配置');
+  expect(installationInfo(agyDetail, '执行权限')).toBe('只读 / 工作区可写 / 完全访问');
+  expect(agyDetail.some(node => node.props.className === 'provider-acp-note')).toBe(false);
+
+  resetRender();
+  const dshDetail = nodes(ProviderPreparation({provider: 'dsh', snapshot: data, ready: true, busy: false, run, management: true}));
+  expect(installationInfo(dshDetail, '执行权限')).toBe('只读 / 工作区可写 / 完全访问');
+  expect(dshDetail.some(node => node.props.className === 'provider-acp-note')).toBe(false);
+
+  const effortHtml = renderToStaticMarkup(
+    <EffortSliderPill
+      label="思考强度"
+      value="high"
+      efforts={[{value: 'low', label: '低 · low'}, {value: 'high', label: '高 · high'}]}
+      onChange={() => {}}
+    />,
+  );
+  expect(effortHtml).not.toContain('mp-effort-bars');
+  expect(effortHtml).toContain('思考强度');
+  expect(effortHtml).toContain('高');
 });

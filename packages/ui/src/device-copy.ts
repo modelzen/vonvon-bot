@@ -4,15 +4,15 @@ import {deviceCopyName, type ActiveDevice} from './client-context';
 /** devices-ui-2 4.1: the words that say which device a page acts on. Remote: 「X」; this computer: 本机 (owner 2026-11-02:
  * a page of this computer says so too, not only a remote one). */
 type Where = Pick<ActiveDevice, 'isRemote' | 'name'>;
-const PROVIDER_NAME = {codex: 'Codex', claude: 'Claude'} as const;
+const PROVIDER_NAME: Record<string, string> = {codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity', dsh: 'DeepSeek Harness'};
 
 /** Remote: "在「X」上安装"; this computer: "在本机上安装". */
 export function onDevice(where: Where, action: string): string {
   return `在${whereName(where)}上${action}`;
 }
 /** devices 第 15 节"在远程设备上配 Provider"; this computer: "在本机上把 … 配置好". */
-export function configureProvider(where: Where, provider: 'codex' | 'claude'): string {
-  return `${onDevice(where, `把 ${PROVIDER_NAME[provider]} 配置好`)}（账号或自定义 API 都行），然后点「重新检测」。`;
+export function configureProvider(where: Where, provider: string): string {
+  return `${onDevice(where, `把 ${PROVIDER_NAME[provider] ?? provider} 配置好`)}（账号或自定义 API 都行），然后点「重新检测」。`;
 }
 /** What a Provider's check says, in place of signed in / signed out. */
 export const CONFIG_STATE: Record<'signedIn' | 'signedOut' | 'notRequired' | 'unknown', string> = {signedIn: '可用', signedOut: '没配置好', notRequired: '可用', unknown: '无法确认'};
@@ -55,7 +55,7 @@ export function onDeviceText(where: Where, text: string, environment: 'tools' | 
 /** The 状态与诊断 page's tool steps on 「X」: each instruction and the button to its tools page name it (review 244). */
 export function toolStepsOn(where: Where, steps: readonly SetupStep[]): SetupStep[] {
   return steps.map(step => {
-    const provider = step.id === 'codex' || step.id === 'claude';
+    const provider = step.id === 'codex' || step.id === 'claude' || step.id === 'antigravity' || step.id === 'dsh';
     const destination = where.isRemote ? `${whereName(where)}的 Provider 设置` : '「Provider」设置';
     const detail = step.detail && onDeviceText(where, step.detail, provider ? 'providers' : 'tools');
     return {...step,

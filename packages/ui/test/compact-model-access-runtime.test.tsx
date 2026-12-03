@@ -78,18 +78,20 @@ it('checks a model, chooses a new default, and keeps edits in the page draft', (
   expect(changed).toHaveBeenCalledTimes(2);
 });
 
-it('groups equal Effort capabilities and edits them together without touching another group', () => {
+it('edits per-model allowed efforts directly inside the unified model menu without touching other models', () => {
   const same = {...catalog.models[0]!, id: 'another', displayName: 'Another', supportedEfforts: ['high', 'low']};
   const current = {...catalog, models: [...catalog.models, same]};
   let value: Value = {...initial(), models: ['alpha', 'beta', 'another']};
   const changed = vi.fn((next: Value) => {value = next;});
   const render = () => choices({value, catalog: current, disabled: false, onChange: changed});
   let all = render();
-  expect(button(all, '配置可用思考强度')).toBeDefined();
-  expect(all.filter(node => node.type === 'section' && node.props['aria-label'] === 'Alpha、Another 可用思考强度')).toHaveLength(1);
-  checkbox(all, '允许 low').props.onChange(); all = render();
+  expect(button(all, '配置可用模型')).toBeDefined();
+  expect(button(all, '配置可用思考强度')).toBeUndefined();
+  expect(all.some(node => node.props['aria-label'] === 'Alpha 可用思考强度')).toBe(true);
+  expect(all.some(node => node.props['aria-label'] === 'Another 可用思考强度')).toBe(true);
+  checkbox(all, '允许 Alpha 使用 low').props.onChange(); all = render();
   expect(value.modelEfforts?.alpha).toEqual(['high']);
-  expect(value.modelEfforts?.another).toEqual(['high']);
+  expect(value.modelEfforts?.another).toEqual(['low', 'high']);
   expect(value.modelEfforts?.beta).toEqual(['high']);
   expect(changed).toHaveBeenCalledOnce();
 });
@@ -207,7 +209,7 @@ it('confirms a missing model only with a ready catalog and lets it be removed', 
   expect(value.models).toEqual(['alpha']); expect(changed).toHaveBeenCalledOnce();
 });
 
-it('refreshes the shared catalog from each menu and disables refresh while loading', async () => {
+it('refreshes the shared catalog from the unified menu and disables refresh while loading', async () => {
   const value = initial(); const changed = vi.fn();
   let release!: (reply: {kind: 'models'; catalog: ModelCatalog}) => void;
   const pending = new Promise<{kind: 'models'; catalog: ModelCatalog}>(resolve => {release = resolve;});
@@ -222,8 +224,8 @@ it('refreshes the shared catalog from each menu and disables refresh while loadi
   button(ui.choices, '刷新模型').props.onClick(); ui = render(); ui = render();
   expect(button(ui.choices, '刷新模型').props.disabled).toBe(true);
   release({kind: 'models', catalog}); await flush(); ui = render();
-  button(ui.choices, '刷新思考强度').props.onClick(); ui = render(); await flush(); ui = render();
-  expect(h.client.settings).toHaveBeenCalledTimes(3);
+  expect(button(ui.choices, '刷新模型').props.disabled).toBe(false);
+  expect(h.client.settings).toHaveBeenCalledTimes(2);
   expect(h.client.settings).toHaveBeenLastCalledWith({type: 'models', query: {botId: 'cli_refresh', backend: value.backend, purpose: 'project', refresh: true}});
   expect(changed).not.toHaveBeenCalled();
 });
@@ -262,29 +264,26 @@ it('clears provider-specific policies through the sparse Editor draft when switc
   expect(ui.value.defaultModel).toBeUndefined(); expect(ui.value.defaultEffort).toBeUndefined();
 });
 
-it('marks only the affected controls, links the specific reason, and clears resolved problems', () => {
+it('marks the unified model control, links specific model and effort reasons, and clears resolved problems', () => {
   const bad: Value = {...initial(), models: ['alpha', 'retired'], modelEfforts: {alpha: ['low', 'obsolete']}};
   let all = choices({value: bad, catalog, disabled: false, onChange: vi.fn()});
-  for (const label of ['配置可用模型', '配置可用思考强度']) {
-    const control = button(all, label);
-    expect(control.props['aria-invalid']).toBe(true);
-    const message = all.find(node => node.props.id === control.props['aria-describedby']);
-    expect(message?.props.role).toBe('alert');
-    expect(text(message)).toContain(label === '配置可用模型' ? 'retired' : 'Alpha · obsolete');
-  }
+  const control = button(all, '配置可用模型');
+  expect(control.props['aria-invalid']).toBe(true);
+  const message = all.find(node => node.props.id === control.props['aria-describedby']);
+  expect(message?.props.role).toBe('alert');
+  expect(text(message)).toContain('retired');
+  expect(text(message)).toContain('Alpha · obsolete');
   all = choices({value: {...initial(), modelEfforts: {alpha: ['low']}}, catalog, disabled: false, onChange: vi.fn()});
   expect(button(all, '配置可用模型').props['aria-invalid']).toBe(false);
-  expect(button(all, '配置可用思考强度').props['aria-invalid']).toBe(false);
   all = choices({value: bad, catalog, catalogControls: {loading: true, refresh: vi.fn()}, disabled: false, onChange: vi.fn()});
   expect(button(all, '配置可用模型').props['aria-invalid']).toBe(false);
-  expect(button(all, '配置可用思考强度').props['aria-invalid']).toBe(false);
 });
 
-it('localizes a server rejection to its field, preserves the draft, and clears it after editing', async () => {
+it('localizes a server rejection to the unified model control, preserves the draft, and clears it after editing', async () => {
   const value = initial(); const section = {stored: value, effective: value, revision: 'r1', access: {kind: 'writable' as const}, apply: []};
   const save = vi.fn(async () => ({kind: 'saved', result: {kind: 'rejected', fields: [{field: 'modelEfforts', message: 'Beta 的 high 已不可用，请刷新后重新选择。'}]}} as any));
   const render = () => {
-    const editor = at('field-editor', () => Editor({title: '模型设置', section, save, fieldLabels: {modelEfforts: '可用思考强度'},
+    const editor = at('field-editor', () => Editor({title: '模型设置', section, save, fieldLabels: {modelEfforts: '模型'},
       render: (draft, onChange, disabled, _commit, _key, _discard, fieldIssues) => <ModelAccessChoices value={draft} onChange={onChange} disabled={disabled} catalog={catalog} fieldIssues={fieldIssues}/> }));
     const component = editor.find(node => node.type === ModelAccessChoices)!;
     return {editor, value: component.props.value as Value, choices: choices(component.props as any)};
@@ -292,9 +291,8 @@ it('localizes a server rejection to its field, preserves the draft, and clears i
   let ui = render(); checkbox(ui.choices, '允许 Beta').props.onChange(); ui = render();
   button(ui.editor, '保存').props.onClick(); await flush(); ui = render();
   expect(ui.value.models).toEqual(['alpha', 'beta']);
-  expect(button(ui.choices, '配置可用模型').props['aria-invalid']).toBe(false);
-  expect(button(ui.choices, '配置可用思考强度').props['aria-invalid']).toBe(true);
-  expect(text(ui.editor)).toContain('可用思考强度：Beta 的 high');
+  expect(button(ui.choices, '配置可用模型').props['aria-invalid']).toBe(true);
+  expect(text(ui.editor)).toContain('模型：Beta 的 high');
   checkbox(ui.choices, '允许 Beta').props.onChange(); ui = render();
-  expect(button(ui.choices, '配置可用思考强度').props['aria-invalid']).toBe(false);
+  expect(button(ui.choices, '配置可用模型').props['aria-invalid']).toBe(false);
 });

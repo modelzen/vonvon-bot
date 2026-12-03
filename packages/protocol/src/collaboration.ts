@@ -1,7 +1,8 @@
 import { z } from "zod";
 import {groupDecisionSchema} from "./group-decision.js";
 import {modelCatalogSchema} from "./settings.js";
-import { agentIdSchema, conversationSchema, folderTokenSchema, folderSelectionSchema, groupIdSchema, projectIdSchema, replyModeSchema, toolSchema } from "./domain.js";
+import { agentIdSchema, conversationSchema, folderTokenSchema, folderSelectionSchema, groupIdSchema, permissionSchema, projectIdSchema, replyModeSchema, toolSchema } from "./domain.js";
+import { backendIdSchema } from "./providers.js";
 
 const projectName = z.string().trim().min(1).max(100).regex(/^[^/\\\x00-\x1f]+$/);
 const threadId = z.string().min(1).max(1000);
@@ -11,13 +12,14 @@ const target = { agentId: agentIdSchema, projectName, groupId: groupIdSchema };
 export const usageShareSectionSchema = z.enum(["stats", "heatmap", "insights", "limits", "plan"]);
 export type UsageShareSection = z.infer<typeof usageShareSectionSchema>;
 const sessionTarget = { ...target, threadId };
-const backend = z.enum(["codex-appserver", "claude-agent"]);
+const backend = backendIdSchema;
+const usageBackend = z.enum(["codex-appserver", "claude-agent", "antigravity-acp"]);
 const conversation = conversationSchema;
 const folder = folderSelectionSchema;
 
 export const collaborationRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("providerModels"), backend, refresh: z.boolean().optional() }).strict(),
-  z.object({ action: z.literal("createProject"), agentId: agentIdSchema, name: projectName, folder, project: projectIdSchema.optional(), tool: toolSchema, conversation, judge: groupDecisionSchema.optional(), response: replyModeSchema.optional() }).strict(),
+  z.object({ action: z.literal("createProject"), agentId: agentIdSchema, name: projectName, folder, project: projectIdSchema.optional(), tool: toolSchema, conversation, mode: permissionSchema.optional(), judge: groupDecisionSchema.optional(), response: replyModeSchema.optional() }).strict(),
   z.object({ action: z.literal("project"), ...target }).strict(),
   z.object({ action: z.literal("editProject"), ...target, expectedRevision: revision, folderToken: folderTokenSchema.optional(), project: projectIdSchema.optional(), conversation: conversation.optional(), enabled: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("removeProject"), ...target, expectedRevision: revision }).strict(),
@@ -31,7 +33,7 @@ export const collaborationRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("stopSubagent"), ...sessionTarget, runId: z.string().min(1).max(256), subagentId: z.string().min(1).max(1000) }).strict(),
   z.object({ action: z.literal("endGoal"), ...sessionTarget, runId: z.string().min(1).max(256) }).strict(),
   z.object({ action: z.literal("reminder"), ...sessionTarget, runId: z.string().min(1).max(256), requested: z.boolean() }).strict(),
-  z.object({ action: z.literal("usage"), force: z.boolean(), backend: backend.optional() }).strict(),
+  z.object({ action: z.literal("usage"), force: z.boolean(), backend: usageBackend.optional() }).strict(),
   z.object({ action: z.literal("shareUsage"), ...target, sections: z.array(usageShareSectionSchema).max(5).optional() }).strict(),
 ]);
 export type CollaborationRequest = z.infer<typeof collaborationRequestSchema>;
@@ -96,7 +98,7 @@ const usageBundle = z.object({
 });
 
 export const collaborationReplySchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("providerModels"), backend, state: z.enum(["ready", "unavailable"]), models: modelCatalogSchema.shape.models, message: z.string().optional() }),
+  z.object({ kind: z.literal("providerModels"), backend, state: z.enum(["ready", "unavailable"]), models: modelCatalogSchema.shape.models, message: z.string().optional(), note: z.string().max(2000).optional() }),
   z.object({ kind: z.literal("project"), project: projectRecordSchema }),
   z.object({ kind: z.literal("history"), sessions: z.array(boundSession), threads: z.array(resumableThread), backend: z.string(), threadsError: z.string().optional() }),
   z.object({ kind: z.literal("context"), threadId, usage: z.object({ used: z.number(), window: z.number().nullable() }).nullable(), run: z.object({ id: z.string(), goal: z.boolean(), canStop: z.boolean(), canEndGoal: z.boolean(), canRemind: z.boolean(), reminderRequested: z.boolean(), subagents: z.array(z.object({ id: z.string(), name: z.string(), task: z.string(), status: z.enum(["running", "completed", "failed", "stopped"]), stoppable: z.boolean() })).optional() }).nullable() }),
