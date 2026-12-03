@@ -384,7 +384,7 @@ export async function joinExistingGroup(channel: LarkChannel, request: JoinGroup
     }
     const binding = await bindProject({ name, chatId: input.chatId,
       cwd: existingPath ? { kind: 'existing', path: cwd } : { kind: 'default', legacyPath: cwd, allocatedPath: scope.allocatedPath }, defaultBackend,
-      backend: input.backend ?? defaultBackend, kind: input.kind, noMention: entryNoMention(input), ...(project ? { project } : {}) }, async previous => {
+      backend: input.backend ?? defaultBackend, kind: input.kind, noMention: entryNoMention(input), ...(input.mode !== undefined ? { mode: input.mode } : {}), ...(project ? { project } : {}) }, async previous => {
       assertBackendUsable(input.backend, mode);
       const restored = existingPath || scope.allocatedPath ? undefined : await restorableDirectory(previous, location.dataRoot, root);
       const settings = initialSettings ?? await prepareNewGroupSettings({backend:input.backend || defaultBackend,kind:input.kind,judge:input.judge});

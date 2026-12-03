@@ -26,38 +26,55 @@ export function resetAntigravityUsageCacheForTests(): void {
   pending.clear();
 }
 
-function friendlyGroupName(raw: string): string {
-  const trimmed = raw.replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
-  if (/^gemini\s+models?$/i.test(trimmed)) return 'Gemini 模型';
-  if (/^claude\s+and\s+gpt\s+models?$/i.test(trimmed)) return 'Claude / GPT 模型';
-  return trimmed.slice(0, 60) || 'Antigravity';
+const KNOWN_GROUPS: ReadonlyArray<{ pattern: RegExp; key: string; displayName: string }> = [
+  { pattern: /^gemini\s+models?$/i, key: 'gemini', displayName: 'Gemini 模型' },
+  { pattern: /^claude\s+and\s+gpt\s+models?$/i, key: 'claude-gpt', displayName: 'Claude / GPT 模型' },
+];
+
+const STRICT_PERCENT_RE = /^(\d{1,3}(?:\.\d+)?)\s*%$/;
+const STRICT_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function matchKnownGroup(raw: string): { key: string; displayName: string } | null {
+  const trimmed = raw.trim();
+  for (const entry of KNOWN_GROUPS) {
+    if (entry.pattern.test(trimmed)) return { key: entry.key, displayName: entry.displayName };
+  }
+  return null;
 }
 
-function classifyWindow(label: string): { slot: 'primary' | 'secondary'; windowSeconds?: number } {
-  if (/five\s*hour|5\s*h/i.test(label)) return { slot: 'primary', windowSeconds: 18000 };
-  if (/weekly|7\s*d|week/i.test(label)) return { slot: 'secondary', windowSeconds: 604800 };
-  if (/daily|24\s*h|day/i.test(label)) return { slot: 'primary', windowSeconds: 86400 };
-  return { slot: 'primary' };
+function classifyWindow(label: string): { slot: 'primary' | 'secondary'; windowSeconds: number; isRemaining: boolean } | null {
+  const trimmed = label.trim();
+  const fiveHour = /^five\s+hour\s+limit\s+(remaining|used)$/i.exec(trimmed);
+  if (fiveHour) return { slot: 'primary', windowSeconds: 18000, isRemaining: fiveHour[1]!.toLowerCase() === 'remaining' };
+  const weekly = /^weekly\s+limit\s+(remaining|used)$/i.exec(trimmed);
+  if (weekly) return { slot: 'secondary', windowSeconds: 604800, isRemaining: weekly[1]!.toLowerCase() === 'remaining' };
+  const daily = /^daily\s+limit\s+(remaining|used)$/i.exec(trimmed);
+  if (daily) return { slot: 'primary', windowSeconds: 86400, isRemaining: daily[1]!.toLowerCase() === 'remaining' };
+  return null;
 }
 
-function parsePercent(raw: string, label: string): number | null {
-  const match = /(-?\d+(?:\.\d+)?)\s*%/.exec(raw);
+function parsePercent(raw: string, isRemaining: boolean): number | null {
+  const match = STRICT_PERCENT_RE.exec(raw.trim());
   if (!match) return null;
   const num = Number(match[1]);
-  if (!Number.isFinite(num)) return null;
-  const used = /remaining/i.test(label) ? 100 - num : num;
+  if (!Number.isFinite(num) || num < 0 || num > 100) return null;
+  const used = isRemaining ? 100 - num : num;
   return Math.min(100, Math.max(0, Math.round(used * 10) / 10));
 }
 
-function parseResetAt(raw: string | undefined): number | undefined {
-  if (!raw?.trim()) return undefined;
-  const ms = Date.parse(raw.trim());
-  if (!Number.isFinite(ms) || ms <= MIN_VALID_RESET_MS) return undefined;
-  return Math.round(ms / 1000);
+function parseResetAt(raw: string | undefined): { ok: true; value?: number } | { ok: false } {
+  if (!raw?.trim()) return { ok: true };
+  const trimmed = raw.trim();
+  if (!STRICT_ISO_RE.test(trimmed)) return { ok: false };
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return { ok: false };
+  if (ms <= MIN_VALID_RESET_MS) return { ok: true };
+  return { ok: true, value: Math.round(ms / 1000) };
 }
 
 /**
- * Parse `agy usage` tabular output:
+ * Parse `agy usage` tabular output using a strict group & metric allowlist so arbitrary
+ * CLI diagnostic stdout lines can never leak through RPC responses:
  *   Gemini Models\tWeekly Limit Remaining\t65%\t2026-12-08T05:59:14Z
  *   Gemini Models\tFive Hour Limit Remaining\t86%\t2026-12-03T11:28:20Z
  */
@@ -65,32 +82,31 @@ export function parseAntigravityUsageOutput(output: string, fetchedAt = Date.now
   const groups = new Map<string, { name: string; primary?: RateWindow; secondary?: RateWindow }>();
   for (const rawLine of output.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line) continue;
-    const cols = line.includes('\t')
-      ? line.split('\t').map(col => col.trim())
-      : line.split(/\s{2,}/).map(col => col.trim());
-    if (cols.length < 3) continue;
+    if (!line || !line.includes('\t')) continue;
+    const cols = line.split('\t').map(col => col.trim());
+    if (cols.length < 3 || cols.length > 4) continue;
     const [groupRaw, metricRaw, percentRaw, resetRaw] = cols;
     if (!groupRaw || !metricRaw || !percentRaw) continue;
-    const usedPercent = parsePercent(percentRaw, metricRaw);
+    const knownGroup = matchKnownGroup(groupRaw);
+    if (!knownGroup) continue;
+    const classified = classifyWindow(metricRaw);
+    if (!classified) continue;
+    const usedPercent = parsePercent(percentRaw, classified.isRemaining);
     if (usedPercent === null) continue;
-    const { slot, windowSeconds } = classifyWindow(metricRaw);
-    const resetAt = parseResetAt(resetRaw);
+    const reset = parseResetAt(resetRaw);
+    if (!reset.ok) continue;
     const window: RateWindow = {
       usedPercent,
-      ...(windowSeconds !== undefined ? { windowSeconds } : {}),
-      ...(resetAt !== undefined ? { resetAt } : {}),
+      windowSeconds: classified.windowSeconds,
+      ...(reset.value !== undefined ? { resetAt: reset.value } : {}),
     };
-    const key = groupRaw.toLowerCase();
-    const bucket = groups.get(key) ?? { name: friendlyGroupName(groupRaw) };
-    if (slot === 'primary') {
+    const bucket = groups.get(knownGroup.key) ?? { name: knownGroup.displayName };
+    if (classified.slot === 'primary') {
       if (!bucket.primary) bucket.primary = window;
-      else if (!bucket.secondary) bucket.secondary = window;
-    } else {
-      if (!bucket.secondary) bucket.secondary = window;
-      else if (!bucket.primary) bucket.primary = window;
+    } else if (!bucket.secondary) {
+      bucket.secondary = window;
     }
-    groups.set(key, bucket);
+    groups.set(knownGroup.key, bucket);
   }
   const ordered: RateBucket[] = [...groups.values()].filter(bucket => bucket.primary || bucket.secondary);
   if (!ordered.length) {

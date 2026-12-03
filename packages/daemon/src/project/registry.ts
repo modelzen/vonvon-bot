@@ -680,6 +680,8 @@ type ProjectBinding = Pick<Project, 'name' | 'chatId'> & {
   defaultBackend: string;
   kind: SessionMode;
   noMention: boolean;
+  /** Explicit requested permission tier; when supplied on a duplicate bind, it must match the existing row's effective mode. */
+  mode?: PermissionMode;
   /** The library project this binding belongs to, made before this call (project/library.ts, §2.1): the row names it
    * and carries the step-A marker, so the next start does not migrate it again. Left out → the row waits for step A. */
   project?: { id: string };
@@ -703,10 +705,11 @@ export function bindProject(input: ProjectBinding, prepareNew: (previous?: Previ
       const requested = await Promise.all(candidates.map(path => realpath(path).catch(() => path)));
       if (existing.name === binding.name && requested.includes(cwd)
         && (existing.backend ?? binding.defaultBackend) === binding.backend
-        && sessionModeOf(existing) === binding.kind && noMentionOf(existing) === binding.noMention) {
+        && sessionModeOf(existing) === binding.kind && noMentionOf(existing) === binding.noMention
+        && (binding.mode === undefined || effectiveMode(existing) === binding.mode)) {
         return { kind: 'existing', project: existing };
       }
-      throw new Error(`该群已绑定为项目「${existing.name}」，现有文件夹、后端和会话方式不可修改，免 @ 请在群设置里改`);
+      throw new Error(`该群已绑定为项目「${existing.name}」，现有文件夹、后端、会话方式和权限不可修改，权限与免 @ 请在群设置里改`);
     }
     if (namedRow(projects, binding.name)) throw new Error(`项目名「${binding.name}」已存在`);
     const prepared = await prepareNew(previous);

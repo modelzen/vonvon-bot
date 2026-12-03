@@ -37,6 +37,26 @@ describe('Antigravity usage adapter', () => {
     ]);
   });
 
+  it('ignores unknown diagnostic stdout lines with percentages so sensitive CLI stdout never leaks into RPC responses', () => {
+    const poisoned = [
+      'WARN /Users/secret/token_abc\tDiagnostic 50%\t50%\t2026-12-03T11:28:20Z',
+      'Secret Group LEAK_MARKER_999\tWeekly Limit Remaining\t50%\t2026-12-08T05:59:14Z',
+      'Gemini Models\tUnknown Metric LEAK_2\t40%\t2026-12-08T05:59:14Z',
+      'Gemini Models\tFive Hour Limit Remaining\t82%\t2026-12-03T11:28:20Z',
+    ].join('\n');
+
+    const bundle = parseAntigravityUsageOutput(poisoned, 1_700_000_000_000);
+    const serialized = JSON.stringify(bundle);
+    expect(serialized).not.toContain('LEAK_MARKER_999');
+    expect(serialized).not.toContain('token_abc');
+    expect(serialized).not.toContain('LEAK_2');
+    expect(bundle.usage.main).toEqual({
+      name: 'Gemini 模型',
+      primary: { usedPercent: 18, windowSeconds: 18000, resetAt: Math.round(Date.parse('2026-12-03T11:28:20Z') / 1000) },
+    });
+    expect(bundle.usage.extras).toEqual([]);
+  });
+
   it('caches fresh reads, falls back to stale cache on transient errors, and classifies auth errors safely', async () => {
     const sample = 'Gemini Models\tFive Hour Limit Remaining\t80%\t2026-12-03T11:28:20Z\n';
     let clock = 10_000;
