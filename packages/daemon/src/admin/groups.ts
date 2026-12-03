@@ -1,4 +1,4 @@
-import {groupDecisionSchema, type GroupDecision} from '@vonvon/protocol';
+import {BUILTIN_BACKEND_IDS, groupDecisionSchema, type GroupDecision} from '@vonvon/protocol';
 import { createTopicContext } from '../bot/topic-context';
 import { createNameBook } from '../bot/names';
 import { paths } from '../config/paths';
@@ -57,7 +57,7 @@ export function parseBindGroupInput(raw: Record<string, unknown>): BindGroupInpu
       typeof chatId !== 'string' || !/^oc_[\w-]{1,200}$/.test(chatId) ||
       typeof projectName !== 'string' || !projectName.trim() || projectName.length > 200 || /[\x00-\x1f]/.test(projectName) ||
       (directory !== undefined && (typeof directory !== 'string' || !isAbsolute(directory) || directory.length > 4096 || /[\x00-\x1f]/.test(directory))) ||
-      (backend !== 'codex-appserver' && backend !== 'claude-agent') || (kind !== 'multi' && kind !== 'single' && kind !== 'smart') || (noMention !== undefined && typeof noMention !== 'boolean')) {
+      (typeof backend !== 'string' || !(BUILTIN_BACKEND_IDS as readonly string[]).includes(backend)) || (kind !== 'multi' && kind !== 'single' && kind !== 'smart') || (noMention !== undefined && typeof noMention !== 'boolean')) {
     throw new InvalidGroupInput('群绑定参数无效');
   }
   if (judge !== undefined && !groupDecisionSchema.safeParse(judge).success) throw new InvalidGroupInput('决策模型设置无效');

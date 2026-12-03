@@ -178,7 +178,7 @@ export const sessionSectionSchemas = { model: z.object({ selection }), speed: se
 export const hostSectionSchemas = {
   execution: z.object({
     codexBin: z.string().nullable(),
-    /** Optional per-provider executable overrides keyed by backend ID (e.g. `antigravity-acp`, `opencode-acp`, `dsh-acp`). */
+    /** Optional per-provider executable overrides keyed by backend ID (e.g. `antigravity-acp`, `dsh-acp`). */
     providerBins: z.record(z.string(), z.string().nullable()).optional(),
   }),
   judge: z.object({ defaultProvider: z.enum(JUDGE_PROVIDER_IDS).optional(), byProvider: z.record(z.string(), z.object({ model: z.string().trim().min(1).max(1000), effort: effort.optional(), custom: z.boolean().optional(), endpoint: z.string().trim().max(2048).optional() })) }),

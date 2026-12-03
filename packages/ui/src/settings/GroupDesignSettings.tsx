@@ -1,7 +1,7 @@
 import {useCallback, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
 import {DEFAULT_DM_SMART_RULES_TEXT, smartRulesText} from '@vonvon/protocol';
 import {Blocks, ChevronDown, ChevronRight, Folder, GitBranch, Plus, RefreshCw, Search, X} from 'lucide-react';
-import {FULL_ACCESS_WARNING, backendLabel, isAcpBackendId, isKnownJudgeSelection, type Agent, type AgentId, type DecisionModelsView, type DesktopSnapshot, type JudgeSelectionView, type Membership, type ModelCatalog, type ProjectId, type ProjectSettingsView, type SettingsReply, type SkillSource, type ToolState} from '@vonvon/protocol';
+import {FULL_ACCESS_WARNING, backendLabel, isKnownJudgeSelection, toolToBackendId, type Agent, type AgentId, type DecisionModelsView, type DesktopSnapshot, type JudgeSelectionView, type Membership, type ModelCatalog, type ProjectId, type ProjectSettingsView, type SettingsReply, type SkillSource, type ToolState} from '@vonvon/protocol';
 import {ProviderIcon} from './ProviderBadge';
 import {formatEffortLabel} from './decision-helpers';
 import {useActiveDevice, useClient} from '../client-context';
@@ -145,7 +145,11 @@ export function GroupSettingsContent({view, refresh, tab, tools, member, snapsho
   const [confirmedFullAccess, setConfirmedFullAccess] = useState<{backend: string; resetKey: string | number} | null>(null);
   const modelAccessResetKey = useRef<string | number | undefined>(undefined);
   const currentPermissionRestricted = !dm && (sections.permission.stored.mode !== 'full' || sections.permission.effective.mode !== 'full');
-  const requiresFullAccessConfirm = (backend: string) => currentPermissionRestricted && isAcpBackendId(backend);
+  const backendOnlyFull = (backend: string) => {
+    const tool = tools?.find(item => item.backendId === backend || toolToBackendId(item.tool) === backend);
+    return Boolean(tool?.supportedModes?.length === 1 && tool.supportedModes[0] === 'full');
+  };
+  const requiresFullAccessConfirm = (backend: string) => currentPermissionRestricted && backendOnlyFull(backend);
   const isFullAccessConfirmed = (backend: string, resetKey: string | number | undefined = modelAccessResetKey.current) =>
     confirmedFullAccess?.backend === backend && confirmedFullAccess.resetKey === resetKey;
   useEffect(() => {setConfirmedFullAccess(null);}, [sections.modelAccess?.revision, sections.permission.revision]);
@@ -199,7 +203,7 @@ export function GroupSettingsContent({view, refresh, tab, tools, member, snapsho
           return save('modelAccess', payload, revision);
         }}
         afterSave={async () => setConfirmedFullAccess(null)}
-        fieldLabels={{models: '可用模型', defaultModel: '可用模型', modelServiceTiers: '可用模型', efforts: '可用思考强度', modelEfforts: '可用思考强度', defaultEffort: '可用思考强度', backend: 'Provider', confirmFullAccess: '权限升级确认', settings: '模型设置'}}
+        fieldLabels={{models: '模型', defaultModel: '模型', modelServiceTiers: '模型', efforts: '模型', modelEfforts: '模型', defaultEffort: '模型', backend: 'Provider', confirmFullAccess: '权限升级确认', settings: '模型设置'}}
         render={(draft, set, disabled, _commit, resetKey, _discard, fieldIssues) => {
           modelAccessResetKey.current = resetKey;
           return <ModelAccessFields fieldIssues={fieldIssues} botId={view.scope.botId} value={draft} onChange={set} disabled={disabled} providers={providers} onCatalog={rememberCatalog}

@@ -214,9 +214,14 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
           {existingDirectory && <button type="button" className="join-directory-field" ref={directoryTrigger} disabled={busy} onClick={() => setChoosingDirectory(true)} aria-label="选择工作目录"><Folder size={16}/><span title={folder?.displayPath}>{folder?.displayPath ?? '搜索目录或输入路径'}</span><ChevronRight size={15}/></button>}
           <SettingsRow className="group-choice-row" title="Provider" trailing={<SettingChoices<ProviderTool | ''> label="执行工具" disabled={busy} value={tool ?? ''} choices={SETUP_PROVIDERS.filter(id => id === 'codex' || id === 'claude' || providerInstalled(tools?.find(item => item.tool === id)) || id === tool).map(id => ({value: id, label: providerNames[id], disabled: !ready(id)}))} onChange={value => {if (value && SETUP_PROVIDERS.includes(value as SetupProvider) && ready(value as SetupProvider)) setPickedTool(toolSchema.parse(value));}}/>} />
           {(!tool || !ready(tool)) && <SettingsRow title="Provider 尚未就绪" description={tool ? `当前选择不可用：${configureProvider(device, tool)}或选别的 Provider。` : `请先${onDevice(device, '安装并配置好一个 Provider')}。`} trailing={onOpenProviders && <Button disabled={busy} onClick={onOpenProviders}>设置 Provider</Button>}/>}
-          {mode.kind === 'bind' && (tool && isAcpTool(tool)
-            ? <SettingsRow title="权限" value="完全访问" description={`${providerNames[tool]} 暂不支持只读沙箱，绑定后将使用「完全访问」。${FULL_ACCESS_WARNING}`} />
-            : <SettingsRow title="权限" value="只读（不联网）" />)}
+          {mode.kind === 'bind' && (() => {
+            const toolState = tool ? tools?.find(item => item.tool === tool) : undefined;
+            const fullOnly = Boolean(toolState?.supportedModes?.length === 1 && toolState.supportedModes[0] === 'full');
+            if (tool && fullOnly) {
+              return <SettingsRow title="权限" value="完全访问" description={`${providerNames[tool]} 暂不支持只读沙箱，绑定后将使用「完全访问」。${FULL_ACCESS_WARNING}`} />;
+            }
+            return <SettingsRow title="权限" value={tool && isAcpTool(tool) ? '只读' : '只读（不联网）'} />;
+          })()}
           {/* 新建的群默认就是完全访问（devices-ui-2 4.10），在这里说出来并带上第 15 节的警示。 */}
           {mode.kind === 'create' && <SettingsRow title="权限" value="完全访问" description={FULL_ACCESS_WARNING} />}
         </SettingsGroup>

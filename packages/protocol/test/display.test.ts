@@ -6,7 +6,6 @@ describe("backendLabel", () => {
     expect(backendLabel("codex-appserver")).toBe("Codex");
     expect(backendLabel("claude-agent")).toBe("Claude");
     expect(backendLabel("antigravity-acp")).toBe("Antigravity");
-    expect(backendLabel("opencode-acp")).toBe("OpenCode");
     expect(backendLabel("dsh-acp")).toBe("DeepSeek Harness");
     expect(backendLabel("cursor-acp")).toBe("cursor-acp");
   });

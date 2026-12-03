@@ -2,10 +2,10 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { bridgeVersion } from '../../core/version';
 import { log } from '../../core/logger';
 import { mergeProcessEnv } from '../../platform/spawn';
-import { binChildEnv } from '../../platform/tool-path';
 import { JsonRpcPeer, type JsonRpcAnswer } from '../../provider/transport/jsonrpc';
 import { OwnedProviderProcess } from '../owned-process';
 import { UnsentRequestError } from '../types';
+import { acpChildEnv } from './locate';
 import type {
   AcpAgentCapabilities,
   AcpAgentInfo,
@@ -92,7 +92,7 @@ export class AcpClient {
 
   async connect(): Promise<AcpInitializeResult> {
     if (this.closed) throw new UnsentRequestError(`${this.opts.providerName} ACP client closed`);
-    const env = binChildEnv(
+    const env = acpChildEnv(
       this.opts.bin,
       mergeProcessEnv(process.env, { ...this.opts.env, FEISHU_CODEX_BRIDGE: '1' }),
     );

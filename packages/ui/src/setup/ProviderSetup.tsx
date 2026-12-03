@@ -57,9 +57,9 @@ export function ProviderSetup(props: Props) {
         const readyNow = providerInstalled(tool) && providerAuthenticated(tool);
         const installedNow = providerInstalled(tool);
         return <button key={id} type="button" className="provider-choice" aria-pressed={selected === id} onClick={() => setChoice(id)}>
-          <span className="provider-choice__icon"><ProviderIcon provider={id} size={28}/></span>
+          <span className="provider-choice__icon"><ProviderIcon provider={id} size={24}/></span>
           <strong>{providerNames[id]}</strong>
-          <span>{providerVendors[id]}{isAcpTool(id) ? ' · ACP' : ''}{readyNow ? ' · 已就绪' : installedNow ? ' · 已安装' : ''}</span>
+          <span>{providerVendors[id]}{readyNow ? ' · 已就绪' : installedNow ? ' · 已安装' : ''}</span>
           <span className="provider-choice__mark" aria-hidden="true">{selected === id && <Check size={10}/>}</span>
         </button>;
       })}
@@ -102,6 +102,22 @@ function providerStatus(id: SetupProvider, tool?: ToolState, liveReady = false):
   return {label: '待检查', tone: 'checking'};
 }
 
+const PERMISSION_MODE_LABELS: Readonly<Record<string, string>> = {
+  qa: '只读',
+  write: '工作区可写',
+  full: '完全访问',
+};
+
+function isFullOnlyTool(tool?: ToolState): boolean {
+  return Boolean(tool?.supportedModes?.length === 1 && tool.supportedModes[0] === 'full');
+}
+
+function formatPermissionModes(modes?: readonly string[]): string {
+  if (!modes?.length) return '只读 / 工作区可写 / 完全访问';
+  if (modes.length === 1 && modes[0] === 'full') return '仅支持完全访问';
+  return modes.map(mode => PERMISSION_MODE_LABELS[mode] ?? mode).join(' / ');
+}
+
 export function ProviderManager(props: Props & {reveal?: SetupProvider}) {
   const where = useActiveDevice();
   const remoteNote = where.isRemote && <p className="provider-check" role="note">{remoteToolsNote(where)}</p>;
@@ -112,17 +128,17 @@ export function ProviderManager(props: Props & {reveal?: SetupProvider}) {
   const provider = selected === undefined ? props.reveal : selected;
 
   if (provider) {
+    const detailTool = props.snapshot.tools.find(item => item.tool === provider);
     return <section className="provider-setup provider-detail--compact" aria-label="Provider" id={settingAnchor(providerNames[provider])}>
       <header className="provider-detail-heading">
-        <span className="provider-detail-icon"><ProviderIcon provider={provider} size={34}/></span>
+        <span className="provider-detail-icon"><ProviderIcon provider={provider} size={28}/></span>
         <div>
           <nav className="provider-breadcrumb" aria-label="Provider 路径">
             <button type="button" onClick={() => setSelected(null)}>Provider</button>
             <ChevronRight size={14} aria-hidden="true"/>
             <h1 aria-current="page">{providerNames[provider]}</h1>
-            {isAcpTool(provider) && <span className="provider-badge">ACP</span>}
           </nav>
-          <p>{providerVendors[provider]}{isAcpTool(provider) ? ' · 仅支持完全访问' : ''}</p>
+          <p>{providerVendors[provider]}{isFullOnlyTool(detailTool) ? ' · 仅支持完全访问' : ''}</p>
         </div>
       </header>
       {remoteNote}
@@ -150,16 +166,13 @@ export function ProviderManager(props: Props & {reveal?: SetupProvider}) {
     } else {
       subtitleParts.push(providerVendors[id]);
     }
-    if (isAcpTool(id)) subtitleParts.push('ACP · 仅完全访问');
+    if (isFullOnlyTool(tool)) subtitleParts.push('仅支持完全访问');
     if (tool?.candidates && tool.candidates.length > 1) subtitleParts.push(`检测到 ${tool.candidates.length} 个副本`);
     return <div className="provider-list-item" key={id}>
       <button type="button" className="provider-list-row" onClick={() => setSelected(id)}>
-        <span className="provider-row-icon"><ProviderIcon provider={id} size={26}/></span>
+        <span className="provider-row-icon"><ProviderIcon provider={id} size={24}/></span>
         <span className="provider-row-copy">
-          <strong className="provider-row-title">
-            {providerNames[id]}
-            {isAcpTool(id) && <span className="provider-badge">ACP</span>}
-          </strong>
+          <strong className="provider-row-title">{providerNames[id]}</strong>
           <small>{subtitleParts.join(' · ')}</small>
         </span>
         <span className={`provider-list-status provider-list-status--${tone}`}>
@@ -453,10 +466,10 @@ export function ProviderPreparation({
               : !auth ? <>请先在终端使用 <code>{command}</code> 完成配置并确认可以正常对话。</> : null}
     </p>
 
-    {acp && (
+    {isFullOnlyTool(state.tool) && (
       <div className="provider-acp-note" role="note">
         <ShieldAlert size={14} aria-hidden="true"/>
-        <span>{name} 通过 ACP 协议接入，暂不支持受限沙箱模式，在群聊中使用时仅开放「完全访问」权限。</span>
+        <span>{name} 暂不支持受限沙箱模式，在群聊中使用时仅开放「完全访问」权限。</span>
       </div>
     )}
 
@@ -537,8 +550,8 @@ export function ProviderPreparation({
           {state.tool?.configPath && (
             <div><dt>原生配置</dt><dd><code>{state.tool.configPath}</code></dd></div>
           )}
-          <div><dt>模型来源</dt><dd>{state.tool?.authentication === 'notRequired' ? '现有 API 配置' : acp ? 'ACP 原生探测' : 'Provider 原生配置'}</dd></div>
-          <div><dt>执行权限</dt><dd>{acp ? '仅支持完全访问' : '只读 / 写入 / 完全访问'}</dd></div>
+          <div><dt>模型来源</dt><dd>{state.tool?.authentication === 'notRequired' ? '现有 API 配置' : 'Provider 原生配置'}</dd></div>
+          <div><dt>执行权限</dt><dd>{formatPermissionModes(state.tool?.supportedModes)}</dd></div>
         </dl>
         <div className="provider-management-actions">
           <Button size="sm" disabled={disabled || installing} onClick={() => void checkVersion()}>{acp ? '重新检测' : '检查版本'}</Button>

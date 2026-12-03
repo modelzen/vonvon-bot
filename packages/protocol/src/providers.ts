@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-/** Canonical slug for a Provider tool (`codex`, `claude`, `antigravity`, `opencode`, `dsh`, ...). */
-export const BUILTIN_PROVIDER_TOOLS = ["codex", "claude", "antigravity", "opencode", "dsh"] as const;
+/** Canonical slug for a Provider tool (`codex`, `claude`, `antigravity`, `dsh`, ...). */
+export const BUILTIN_PROVIDER_TOOLS = ["codex", "claude", "antigravity", "dsh"] as const;
 export type BuiltinProviderTool = (typeof BUILTIN_PROVIDER_TOOLS)[number];
 
 /** Canonical backend IDs registered in the daemon catalog. */
@@ -9,7 +9,6 @@ export const BUILTIN_BACKEND_IDS = [
   "codex-appserver",
   "claude-agent",
   "antigravity-acp",
-  "opencode-acp",
   "dsh-acp",
 ] as const;
 export type BuiltinBackendId = (typeof BUILTIN_BACKEND_IDS)[number];
@@ -60,16 +59,6 @@ export const BUILTIN_PROVIDERS: readonly BuiltinProviderMeta[] = [
     supportsCustomBinaryPath: true,
     installCommand: "安装 Antigravity 客户端并启用 agy CLI",
     authCommand: "agy acp --login",
-  },
-  {
-    tool: "opencode",
-    backendId: "opencode-acp",
-    displayName: "OpenCode",
-    vendor: "OpenCode",
-    access: "acp",
-    supportsCustomBinaryPath: true,
-    installCommand: "brew install opencode（或 npm i -g opencode-ai）",
-    authCommand: "opencode auth login",
   },
   {
     tool: "dsh",

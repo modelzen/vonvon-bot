@@ -214,7 +214,7 @@ export function DecisionPicker({
       label: providerLabel(id),
       status,
       statusNote: catalog?.message || (providerUsable ? '当前未读取到可用模型。' : 'Provider 尚未配置就绪。'),
-      groupByVendor: id === 'opencode-acp',
+      groupByVendor: id === 'dsh-acp',
       onAction: !providerUsable && onOpenProviders ? onOpenProviders : undefined,
       actionLabel: '配置 Provider',
     };

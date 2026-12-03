@@ -1,13 +1,17 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { discoverProviderModels } from '../src/admin/model-catalog';
 import { AcpAgentBackend, clearAcpBackendCaches } from '../src/agent/acp/backend';
 import { allowOncePermissionOutcome } from '../src/agent/acp/client';
-import { parseAcpVersion } from '../src/agent/acp/locate';
+import { acpChildEnv, parseAcpVersion } from '../src/agent/acp/locate';
 import { acpCatalogCacheKey, extractAcpModels, inferModelVendor } from '../src/agent/acp/models';
-import { ANTIGRAVITY_ACP_SPEC, DSH_ACP_SPEC, OPENCODE_ACP_SPEC } from '../src/agent/acp/presets';
+import { ANTIGRAVITY_ACP_SPEC, DSH_ACP_SPEC } from '../src/agent/acp/presets';
+import type { AcpProviderSpec } from '../src/agent/acp/types';
+import { permissionTable } from '../src/agent/permission';
+import { antigravityTable, parseAntigravityNative } from '../src/agent/permission/antigravity';
+import { dshTable, parseDshNative } from '../src/agent/permission/dsh';
 import { readProviderBin, readServiceCodexBin, saveProviderBins, saveServiceCodexBin } from '../src/service/codex-bin';
 import { writeNodeExecutable } from './helpers/node-executable';
 
@@ -15,8 +19,11 @@ const MOCK_ACP_SERVER = String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
 const logFile = process.env.MOCK_ACP_LOG;
+const patchFlagIdx = process.argv.indexOf('--patch');
+const patchPath = patchFlagIdx >= 0 ? process.argv[patchFlagIdx + 1] : null;
+const patchContent = patchPath && fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : null;
 const record = (entry) => {
-  if (logFile) fs.appendFileSync(logFile, JSON.stringify({ argv: process.argv.slice(2), dshPermissionMode: process.env.DSH_PERMISSION_MODE ?? null, ...entry }) + '\n');
+  if (logFile) fs.appendFileSync(logFile, JSON.stringify({ argv: process.argv.slice(2), dshPermissionMode: process.env.DSH_PERMISSION_MODE ?? null, patchPath, patchContent, ...entry }) + '\n');
 };
 if (process.argv.includes('--version')) {
   if (process.env.MOCK_ACP_VERSION_STDOUT !== undefined) {
@@ -185,6 +192,17 @@ rl.on('line', (line) => {
         sessionId,
         configOptions: useEmpty ? [] : [
           {
+            id: 'mode',
+            category: 'mode',
+            currentValue: 'default',
+            options: [
+              { value: 'default', name: 'Default' },
+              { value: 'accept-edits', name: 'Accept Edits' },
+              { value: 'auto', name: 'Auto' },
+              { value: 'plan', name: 'Plan' },
+            ],
+          },
+          {
             id: 'model',
             category: 'model',
             currentValue: 'gemini-4-neon',
@@ -232,6 +250,9 @@ rl.on('line', (line) => {
     return send({ jsonrpc: '2.0', id: msg.id, result: {} });
   }
   if (msg.method === 'session/set_config_option') {
+    if (process.env.MOCK_ACP_FAIL_SET_MODE === '1' && msg.params?.configId === 'mode') {
+      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'mode switch unsupported' } });
+    }
     if (process.env.MOCK_ACP_DYNAMIC_EFFORT === '1' && msg.params?.configId === 'model') {
       const nextModel = msg.params.value;
       const options = [
@@ -353,10 +374,21 @@ rl.on('line', (line) => {
 });
 `;
 
-describe('ACP backend engine (Antigravity & OpenCode)', () => {
+describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
   let dir: string;
   let mockBin: string;
   let logFile: string;
+
+  const CLI_FALLBACK_SPEC: AcpProviderSpec = {
+    ...ANTIGRAVITY_ACP_SPEC,
+    id: 'cli-fallback-acp',
+    displayName: 'CLI Fallback ACP',
+    permissionStrategy: 'full-only',
+    supportedModes: ['full'],
+    modelListRetries: 2,
+    cliListModelsArgs: ['models'],
+    parseCliModels: raw => raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(id => ({ id, displayName: id })),
+  };
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'vonvon-acp-test-'));
@@ -380,6 +412,7 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     delete process.env.MOCK_ACP_CLOSE_DELAY_MS;
     delete process.env.MOCK_ACP_ALLOW_ALWAYS_ONLY;
     delete process.env.MOCK_ACP_VERSION_STDOUT;
+    delete process.env.MOCK_ACP_FAIL_SET_MODE;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -416,30 +449,99 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     expect(methods).toContain('session/delete');
   });
 
-  it('enforces Option A strictly honest permissions (full-only) and streams events with allow_once', async () => {
+  it('enforces Antigravity 3-tier native permissions (qa/write/full + custom native) and fails closed if mode cannot be applied', async () => {
     process.env.MOCK_ACP_LOG = logFile;
     const backend = new AcpAgentBackend(ANTIGRAVITY_ACP_SPEC, {
       resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
     });
-    expect(backend.supportedModes).toEqual(['full']);
-    await expect(backend.startThread({ cwd: dir, mode: 'qa' })).rejects.toThrow(/完全访问/);
-    await expect(backend.startThread({ cwd: dir, mode: 'write' })).rejects.toThrow(/完全访问/);
+    expect(backend.supportedModes).toEqual(['qa', 'write', 'full']);
+    expect(backend.fullAccessOnly()).toBeUndefined();
+    expect(permissionTable('antigravity-acp')).toBe(antigravityTable);
+    expect(antigravityTable.matchTier(antigravityTable.expand('qa'))).toBe('qa');
+    expect(antigravityTable.matchTier(antigravityTable.expand('write'))).toBe('write');
+    expect(antigravityTable.matchTier(antigravityTable.expand('full'))).toBe('full');
+    expect(antigravityTable.matchTier({ mode: 'accept-edits', sandbox: true })).toBeUndefined();
+    expect(antigravityTable.effect({ mode: 'accept-edits', sandbox: true })).toEqual({ mode: 'write', network: true });
+    expect(antigravityTable.effect({ mode: 'plan', sandbox: true })).toEqual({ mode: 'qa', network: true });
+    expect(() => parseAntigravityNative({ mode: 'invalid' })).toThrow(/Antigravity 高级设置无效/);
 
-    const thread = await backend.startThread({ cwd: dir, mode: 'full', model: 'gemini-4-flash', effort: 'low' });
+    // 1. qa tier -> --sandbox + mode=default + denyAllPermissionOutcome
+    const qaThread = await backend.startThread({ cwd: dir, mode: 'qa', model: 'gemini-4-flash', effort: 'low' });
+    try {
+      for await (const _e of qaThread.runStreamed({ text: 'hello' }).events) { /* drain */ }
+      const logs = readLog();
+      expect(logs.every(e => JSON.stringify(e.argv) === JSON.stringify(['acp', '--sandbox']))).toBe(true);
+      const setCalls = logs
+        .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
+        .filter(m => m?.method === 'session/set_config_option')
+        .map(m => `${m!.params?.configId}=${m!.params?.value}`);
+      expect(setCalls).toEqual(['mode=default', 'model=gemini-4-flash', 'thought_level=low']);
+      const perm = logs.find(e => e.permissionAnswer);
+      expect(perm?.permissionAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
+    } finally {
+      await qaThread.close();
+    }
+
+    // 2. write tier -> --sandbox + mode=auto + denyAllPermissionOutcome
+    writeFileSync(logFile, '');
+    const writeThread = await backend.startThread({ cwd: dir, mode: 'write' });
+    try {
+      for await (const _e of writeThread.runStreamed({ text: 'hello' }).events) { /* drain */ }
+      const logs = readLog();
+      expect(logs.every(e => JSON.stringify(e.argv) === JSON.stringify(['acp', '--sandbox']))).toBe(true);
+      const modeCall = logs
+        .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
+        .find(m => m?.method === 'session/set_config_option' && m.params?.configId === 'mode');
+      expect(modeCall?.params?.value).toBe('auto');
+      expect(logs.find(e => e.permissionAnswer)?.permissionAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
+    } finally {
+      await writeThread.close();
+    }
+
+    // 3. custom native (accept-edits, sandbox: false) -> no --sandbox + mode=accept-edits + denyAll
+    writeFileSync(logFile, '');
+    const customThread = await backend.startThread({ cwd: dir, mode: 'write', native: { mode: 'accept-edits', sandbox: false } });
+    try {
+      const logs = readLog();
+      expect(logs.every(e => JSON.stringify(e.argv) === JSON.stringify(['acp']))).toBe(true);
+      const modeCall = logs
+        .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
+        .find(m => m?.method === 'session/set_config_option' && m.params?.configId === 'mode');
+      expect(modeCall?.params?.value).toBe('accept-edits');
+    } finally {
+      await customThread.close();
+    }
+
+    // 4. full tier -> --dangerously-skip-permissions + allow_once + full streaming events
+    writeFileSync(logFile, '');
+    const fullThread = await backend.startThread({ cwd: dir, mode: 'full', model: 'gemini-4-flash', effort: 'low' });
     try {
       const events = [];
-      for await (const event of thread.runStreamed({ text: 'hello' }).events) events.push(event);
+      for await (const event of fullThread.runStreamed({ text: 'hello' }).events) events.push(event);
       expect(events.some(e => e.type === 'thinking_delta' && e.delta.includes('思考'))).toBe(true);
       expect(events.some(e => e.type === 'tool_use' && e.kind === 'command' && e.title === 'ls -la')).toBe(true);
       expect(events.some(e => e.type === 'tool_result' && e.exitCode === 0)).toBe(true);
       expect(events.some(e => e.type === 'text_delta' && e.delta.includes('ACP 回复'))).toBe(true);
       expect(events.some(e => e.type === 'done')).toBe(true);
 
-      const perm = readLog().find(e => e.permissionAnswer);
-      expect(perm?.permissionAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
+      const logs = readLog();
+      expect(logs.every(e => JSON.stringify(e.argv) === JSON.stringify(['acp', '--dangerously-skip-permissions']))).toBe(true);
+      expect(logs.find(e => e.permissionAnswer)?.permissionAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
     } finally {
-      await thread.close();
+      await fullThread.close();
     }
+
+    // 5. Fail-closed if setting restricted mode fails
+    process.env.MOCK_ACP_FAIL_SET_MODE = '1';
+    await expect(backend.startThread({ cwd: dir, mode: 'qa' })).rejects.toThrow(/无法应用权限模式「default」/);
+
+    // 6. Full-only custom spec still fails closed for qa/write
+    const fullOnlyBackend = new AcpAgentBackend(CLI_FALLBACK_SPEC, {
+      resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
+    });
+    expect(fullOnlyBackend.fullAccessOnly()).toContain('完全访问');
+    await expect(fullOnlyBackend.startThread({ cwd: dir, mode: 'qa' })).rejects.toThrow(/完全访问/);
+    await expect(fullOnlyBackend.startThread({ cwd: dir, mode: 'write' })).rejects.toThrow(/完全访问/);
   });
 
   it('never leaks raw ACP provider error text or stderr into model discovery or login status', async () => {
@@ -476,9 +578,9 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     expect(authLogin.message).not.toContain('leaked-secret-token');
   });
 
-  it('retries OpenCode cold-start -32603 and falls back to `opencode models` CLI when session/new lists no models', async () => {
+  it('falls back to CLI models command when session/new returns no models', async () => {
     process.env.MOCK_ACP_EMPTY_MODELS = '1';
-    const backend = new AcpAgentBackend(OPENCODE_ACP_SPEC, {
+    const backend = new AcpAgentBackend(CLI_FALLBACK_SPEC, {
       resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
     });
     const models = await backend.listModels({ refresh: true });
@@ -501,10 +603,10 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     expect(readProviderBin('antigravity-acp', dir)).toBe(mockBin);
 
     // Updating another ACP provider preserves the explicit Codex path.
-    saveProviderBins({ 'opencode-acp': null }, dir);
+    saveProviderBins({ 'dsh-acp': null }, dir);
     expect(readServiceCodexBin(dir)).toBe('/usr/local/bin/codex');
     expect(readProviderBin('antigravity-acp', dir)).toBe(mockBin);
-    expect(readProviderBin('opencode-acp', dir)).toBeNull();
+    expect(readProviderBin('dsh-acp', dir)).toBeNull();
 
     // Explicitly clearing codexBin persists null while retaining providerBins.
     saveServiceCodexBin(null, dir);
@@ -618,10 +720,10 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
     writeFileSync(marker, '1');
     process.env.MOCK_ACP_FAIL_ONCE_FILE = marker;
     process.env.MOCK_ACP_FAIL_ONCE_MSG = 'transient startup hiccup';
-    const openCode = new AcpAgentBackend(OPENCODE_ACP_SPEC, {
+    const retryingBackend = new AcpAgentBackend(CLI_FALLBACK_SPEC, {
       resolveBinary: () => ({ executable: mockBin, candidates: [mockBin], source: 'explicit' }),
     });
-    const models = await openCode.listModels({ refresh: true });
+    const models = await retryingBackend.listModels({ refresh: true });
     expect(models.map(m => m.id)).toEqual(['gemini-4-neon', 'gemini-4-flash']);
     const sessionNewCount = readLog()
       .map(e => (e.incoming as { method?: string } | undefined)?.method)
@@ -774,11 +876,41 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
       expect(listLogs.length).toBeGreaterThan(0);
       expect(listLogs.every(entry => entry.dshPermissionMode === null)).toBe(true);
 
-      // Restricted mode fails closed before spawning.
-      await expect(backend.startThread({ cwd: dir, mode: 'qa' })).rejects.toThrow(/完全访问/);
+      // DSH permission table maps qa/write/full cleanly and rejects unknown fields.
+      expect(backend.supportedModes).toEqual(['qa', 'write', 'full']);
+      expect(backend.fullAccessOnly()).toBeUndefined();
+      expect(permissionTable('dsh-acp')).toBe(dshTable);
+      expect(dshTable.matchTier(dshTable.expand('qa'))).toBe('qa');
+      expect(dshTable.matchTier(dshTable.expand('write'))).toBe('write');
+      expect(dshTable.matchTier(dshTable.expand('full'))).toBe('full');
+      expect(() => parseDshNative({ sandbox: 'invalid' })).toThrow(/DeepSeek Harness 高级设置无效/);
 
-      // Interactive chat sessions (startThread & resumeThread) pass DSH_PERMISSION_MODE=danger-full-access
-      // and round-trip opaque JSON tuple model IDs verbatim.
+      // qa (read-only) & write (workspace-write) pass --patch disabling permission presets + matching DSH_PERMISSION_MODE + denyAll, and clean up scratch dir on close.
+      for (const [tier, expectedSandbox] of [['qa', 'read-only'], ['write', 'workspace-write']] as const) {
+        writeFileSync(logFile, '');
+        const restricted = await backend.startThread({ cwd: dir, mode: tier });
+        let patchPath = '';
+        try {
+          for await (const _e of restricted.runStreamed({ text: 'check perm' }).events) { /* drain */ }
+          const logs = readLog();
+          expect(logs.length).toBeGreaterThan(0);
+          patchPath = String(logs[0]?.patchPath ?? '');
+          expect(patchPath).toContain('permission.patch.yml');
+          expect(logs.every(entry => JSON.stringify(entry.argv) === JSON.stringify(['--profile', 'acp', '--patch', patchPath]))).toBe(true);
+          expect(logs.every(entry => entry.dshPermissionMode === expectedSandbox)).toBe(true);
+          const patchYaml = String(logs[0]?.patchContent ?? '');
+          expect(patchYaml).toContain(`mode: ${expectedSandbox}`);
+          expect(patchYaml).toContain('policy: ask');
+          expect(patchYaml).toContain('disabled: true');
+          expect(logs.find(e => e.permissionAnswer)?.permissionAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-reject-once' } });
+        } finally {
+          await restricted.close();
+        }
+        expect(existsSync(dirname(patchPath))).toBe(false);
+      }
+
+      // Full-access interactive chat sessions (startThread & resumeThread) pass --patch (danger-full-access + approval: never),
+      // DSH_PERMISSION_MODE=danger-full-access, allow_once, round-trip opaque JSON tuple model IDs verbatim, and clean up scratch dirs.
       writeFileSync(logFile, '');
       const started = await backend.startThread({
         cwd: dir,
@@ -786,11 +918,18 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
         model: '["openrouter","openai/gpt-5"]',
         effort: 'high',
       });
+      for await (const _e of started.runStreamed({ text: 'full perm' }).events) { /* drain */ }
       await started.close();
       const startLogs = readLog();
       expect(startLogs.length).toBeGreaterThan(0);
-      expect(startLogs.every(entry => JSON.stringify(entry.argv) === JSON.stringify(['--profile', 'acp']))).toBe(true);
+      const fullPatchPath = String(startLogs[0]?.patchPath ?? '');
+      expect(fullPatchPath).toContain('permission.patch.yml');
+      expect(existsSync(dirname(fullPatchPath))).toBe(false);
+      expect(startLogs.every(entry => JSON.stringify(entry.argv) === JSON.stringify(['--profile', 'acp', '--patch', fullPatchPath]))).toBe(true);
       expect(startLogs.every(entry => entry.dshPermissionMode === 'danger-full-access')).toBe(true);
+      expect(String(startLogs[0]?.patchContent ?? '')).toContain('mode: danger-full-access');
+      expect(String(startLogs[0]?.patchContent ?? '')).toContain('policy: never');
+      expect(startLogs.find(e => e.permissionAnswer)?.permissionAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-allow-once' } });
       const setCalls = startLogs
         .map(e => e.incoming as { method?: string; params?: { configId?: string; value?: string } } | undefined)
         .filter(m => m?.method === 'session/set_config_option')
@@ -807,6 +946,17 @@ describe('ACP backend engine (Antigravity & OpenCode)', () => {
       const resumeLogs = readLog();
       expect(resumeLogs.length).toBeGreaterThan(0);
       expect(resumeLogs.every(entry => entry.dshPermissionMode === 'danger-full-access')).toBe(true);
+      expect(existsSync(dirname(String(resumeLogs[0]?.patchPath ?? '')))).toBe(false);
+
+      // acpChildEnv prepends dirname(bin) ahead of /usr/local/bin when a sibling `node` exists (e.g. nvm launchd PATH).
+      if (process.platform !== 'win32') {
+        const nvmBinDir = join(dir, 'nvm-v24', 'bin');
+        mkdirSync(nvmBinDir, { recursive: true });
+        const dshBin = writeNodeExecutable(nvmBinDir, 'dsh', 'console.log("ok");').bin;
+        writeNodeExecutable(nvmBinDir, 'node', 'console.log("v24");');
+        const childEnv = acpChildEnv(dshBin, { PATH: '/usr/bin:/bin:/usr/local/bin' });
+        expect(childEnv.PATH?.split(':')[0]).toBe(nvmBinDir);
+      }
     } finally {
       delete process.env.MOCK_ACP_DSH_MODE;
       if (savedDshMode === undefined) delete process.env.DSH_PERMISSION_MODE;
