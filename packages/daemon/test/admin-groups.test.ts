@@ -269,13 +269,19 @@ describe('desktop group commands in the owning bot', () => {
     const value = { name: 'Conflicts', chatId: 'oc_conflicts', existingPath: dir, kind: 'multi' as const, backend: 'codex-appserver', addedBy: 'ou_original' };
     const first = await joinExistingGroup(fixture.channel, value);
     const bytes = await readFile(paths.projectsFile, 'utf8');
-    for (const patch of [{ name: 'Different' }, { existingPath: await workspace() }, { backend: 'claude-agent' }, { kind: 'single' as const }, { noMention: false }]) {
+    for (const patch of [{ name: 'Different' }, { existingPath: await workspace() }, { backend: 'claude-agent' }, { kind: 'single' as const }, { noMention: false }, { mode: 'full' as const }]) {
       await expect(joinExistingGroup(fixture.channel, { ...value, ...patch })).rejects.toThrow('不可修改');
     }
     await expect(joinExistingGroup(fixture.channel, { ...value, chatId: 'oc_name_conflict', existingPath: await workspace() })).rejects.toThrow('项目名');
-    expect(await joinExistingGroup(fixture.channel, { ...value, name: ' Conflicts ', mode: 'full', addedBy: 'ou_changed', noMention: true })).toEqual(first);
+    expect(await joinExistingGroup(fixture.channel, { ...value, name: ' Conflicts ', mode: 'qa', addedBy: 'ou_changed', noMention: true })).toEqual(first);
     expect(await readFile(paths.projectsFile, 'utf8')).toBe(bytes);
     expect(fixture.message).toHaveBeenCalledTimes(1);
+
+    // Explicitly requesting qa against an already-bound full group must be rejected rather than silently succeeding.
+    const fullGroup = { name: 'Full Bound', chatId: 'oc_full_bound', existingPath: await workspace(), kind: 'multi' as const, backend: 'codex-appserver', mode: 'full' as const, addedBy: 'ou_original' };
+    const boundFull = await joinExistingGroup(fixture.channel, fullGroup);
+    await expect(joinExistingGroup(fixture.channel, { ...fullGroup, mode: 'qa' })).rejects.toThrow('不可修改');
+    expect(await joinExistingGroup(fixture.channel, { ...fullGroup, mode: 'full' })).toEqual(boundFull);
   });
 
   it('returns legacy protected bindings unchanged, even with an unavailable backend', async () => {

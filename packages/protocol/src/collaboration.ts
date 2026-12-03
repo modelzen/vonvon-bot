@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {groupDecisionSchema} from "./group-decision.js";
 import {modelCatalogSchema} from "./settings.js";
-import { agentIdSchema, conversationSchema, folderTokenSchema, folderSelectionSchema, groupIdSchema, projectIdSchema, replyModeSchema, toolSchema } from "./domain.js";
+import { agentIdSchema, conversationSchema, folderTokenSchema, folderSelectionSchema, groupIdSchema, permissionSchema, projectIdSchema, replyModeSchema, toolSchema } from "./domain.js";
 import { backendIdSchema } from "./providers.js";
 
 const projectName = z.string().trim().min(1).max(100).regex(/^[^/\\\x00-\x1f]+$/);
@@ -13,13 +13,13 @@ export const usageShareSectionSchema = z.enum(["stats", "heatmap", "insights", "
 export type UsageShareSection = z.infer<typeof usageShareSectionSchema>;
 const sessionTarget = { ...target, threadId };
 const backend = backendIdSchema;
-const usageBackend = z.enum(["codex-appserver", "claude-agent"]);
+const usageBackend = z.enum(["codex-appserver", "claude-agent", "antigravity-acp"]);
 const conversation = conversationSchema;
 const folder = folderSelectionSchema;
 
 export const collaborationRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("providerModels"), backend, refresh: z.boolean().optional() }).strict(),
-  z.object({ action: z.literal("createProject"), agentId: agentIdSchema, name: projectName, folder, project: projectIdSchema.optional(), tool: toolSchema, conversation, judge: groupDecisionSchema.optional(), response: replyModeSchema.optional() }).strict(),
+  z.object({ action: z.literal("createProject"), agentId: agentIdSchema, name: projectName, folder, project: projectIdSchema.optional(), tool: toolSchema, conversation, mode: permissionSchema.optional(), judge: groupDecisionSchema.optional(), response: replyModeSchema.optional() }).strict(),
   z.object({ action: z.literal("project"), ...target }).strict(),
   z.object({ action: z.literal("editProject"), ...target, expectedRevision: revision, folderToken: folderTokenSchema.optional(), project: projectIdSchema.optional(), conversation: conversation.optional(), enabled: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("removeProject"), ...target, expectedRevision: revision }).strict(),

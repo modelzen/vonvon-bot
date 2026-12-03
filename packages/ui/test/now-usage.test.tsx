@@ -172,4 +172,35 @@ describe('settings usage presentation reused on home', () => {
     expect(request.mock.calls).toEqual([[{action: 'usage', force: false}], [{action: 'usage', force: true}]]);
     await expect(readUsage(async () => ({kind: 'refused', code: 'offline', message: '请先登录'}))).rejects.toThrow('请先登录');
   });
+
+  it('reads Antigravity quota, hides providers without usage adapters (dsh-acp), and renders Antigravity quota groups', async () => {
+    const agyData = {
+      profile: {topInvocations: [], dailyBuckets: []},
+      usage: {
+        main: {name: 'Gemini 模型', primary: {usedPercent: 14, windowSeconds: 18000, resetAt: 1796297300}, secondary: {usedPercent: 35, windowSeconds: 604800, resetAt: 1796709554}},
+        extras: [{name: 'Claude / GPT 模型', primary: {usedPercent: 0, windowSeconds: 18000}, secondary: {usedPercent: 0, windowSeconds: 604800}}],
+        fetchedAt: 1796290000000,
+      },
+    };
+    const c = {
+      environment: vi.fn(async (request: {type: string; id?: string}) => request.type === 'backendCatalog'
+        ? {kind: 'backends', entries: [
+          {id: 'antigravity-acp', displayName: 'Antigravity', depState: 'installed'},
+          {id: 'dsh-acp', displayName: 'DeepSeek Harness', depState: 'installed'},
+        ]}
+        : {kind: 'backendLogin', id: request.id, state: 'signedIn', message: '', account: {kind: 'unknown'}}),
+      collaboration: vi.fn(async () => ({kind: 'usage', data: agyData})),
+    } as unknown as Pick<VonvonClient, 'environment' | 'collaboration'>;
+
+    const updates: any[] = [];
+    await readNowProviders(c, update => updates.push(update));
+    expect(updates).toContainEqual({kind: 'remove', id: 'dsh-acp'});
+    expect(c.collaboration).toHaveBeenCalledExactlyOnceWith({action: 'usage', force: false, backend: 'antigravity-acp'});
+    const readyUpdate = updates.find(item => item.kind === 'provider' && item.provider.id === 'antigravity-acp' && item.provider.data);
+    expect(readyUpdate).toBeTruthy();
+    const html = renderToStaticMarkup(<NowUsageBody provider={readyUpdate.provider}/>);
+    for (const text of ['data-provider="antigravity"', 'Antigravity 额度', 'Gemini 模型', 'Claude / GPT 模型', '14<small>%</small>', '35<small>%</small>', '当前满额']) {
+      expect(html).toContain(text);
+    }
+  });
 });

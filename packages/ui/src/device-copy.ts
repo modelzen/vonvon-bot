@@ -55,7 +55,7 @@ export function onDeviceText(where: Where, text: string, environment: 'tools' | 
 /** The 状态与诊断 page's tool steps on 「X」: each instruction and the button to its tools page name it (review 244). */
 export function toolStepsOn(where: Where, steps: readonly SetupStep[]): SetupStep[] {
   return steps.map(step => {
-    const provider = step.id === 'codex' || step.id === 'claude';
+    const provider = step.id === 'codex' || step.id === 'claude' || step.id === 'antigravity' || step.id === 'dsh';
     const destination = where.isRemote ? `${whereName(where)}的 Provider 设置` : '「Provider」设置';
     const detail = step.detail && onDeviceText(where, step.detail, provider ? 'providers' : 'tools');
     return {...step,

@@ -102,6 +102,7 @@ export const commandSchema = z.discriminatedUnion("type", [
       project: projectIdSchema.optional(),
       tool: toolSchema,
       conversation: conversationSchema,
+      mode: permissionSchema.optional(),
       judge: groupDecisionSchema.optional(),
       response: replyModeSchema.optional(),
     })

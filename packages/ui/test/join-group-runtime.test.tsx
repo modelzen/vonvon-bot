@@ -329,3 +329,27 @@ it('locks directory navigation during async admission and restores focus after t
     harness.pendingEffects = []; harness.deferEffects = false; vi.useRealTimers();
   }
 });
+
+it('renders Provider as a dropdown with icons and sends explicitly selected permission mode for create and bind', async () => {
+  const tools: ToolState[] = [
+    {tool: 'codex', installation: 'installed', authentication: 'signedIn', version: '1', supportedModes: ['qa', 'write', 'full']},
+    {tool: 'antigravity', installation: 'installed', authentication: 'signedIn', version: '1', supportedModes: ['qa', 'write', 'full']},
+    {tool: 'dsh', installation: 'installed', authentication: 'signedIn', version: '1', supportedModes: ['qa', 'write', 'full']},
+  ];
+  for (const bind of [false, true]) {
+    harness.state = []; harness.refs = []; harness.memos = []; harness.effects = [];
+    let ui = render(bind, tools);
+    expect(ui.provider.props.presentation).toBe('dropdown');
+    expect(typeof ui.provider.props.getOptionIcon).toBe('function');
+    const perm = ui.all.find(node => node.props.label === '执行权限' && node.props.onChange)!;
+    expect(perm.props.value).toBe(bind ? 'qa' : 'full');
+    ui.provider.props.onChange('antigravity');
+    perm.props.onChange('write');
+    ui.name.props.onChange({target: {value: '自定义权限群'}});
+    ui.conversation.props.onChange('threads');
+    ui = render(bind, tools);
+    await ui.submit.props.onClick();
+    const request = bind ? harness.client.run : harness.client.collaboration;
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({tool: 'antigravity', mode: 'write'}));
+  }
+});
