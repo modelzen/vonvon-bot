@@ -26,7 +26,10 @@ owner 2026-12-03 修订（在 2026-12-02 规则基础上升级为「Antigravity 
      ```
      - 默认使用 `-s read-only` 与 `--ephemeral`（只读沙箱且不持久化会话文件）；需要显式指定独立评审模型时附加 `-m <评审模型>`。**严禁**对临时验收目录使用 `--dangerously-bypass-approvals-and-sandbox` 或 `--trust`（避免持久化临时目录信任并放开沙箱外命令）。
      - 任务书须写明：**精确 40 位 Head SHA**、变更范围（如 `origin/dev...<Head-SHA>`）、受信任基线约束、验收清单（明确是否需要桌面 CUA）及结构化输出格式（`VERDICT: PASS | FAIL | BLOCKED`、`Verified SHA`、阻塞项/建议项与脱敏证据）。若任务要求桌面 CUA 而当前会话缺少桌面工具，必须明确返回 `BLOCKED`，不得跳过 CUA 给出 `PASS`。
-     - 若本轮包含桌面 CUA 或本机体验验收，被测应用必须由**对应精确 40 位 Head SHA 的干净检出**构建；任务书与回执必须绑定**实际启动的被测包身份**——同时记录源码 40 位 SHA 以及实际启动的应用包内关键产物校验值（包括 Electron 主进程与 preload 所在的 `Contents/Resources/app.asar`，以及 `daemon/dist/cli.js`、`ui/dist/index.html` 的 SHA-256）。凡验收后源码或实际被测包任一部分发生变化，既有 CUA 回执与 owner 体验确认同时失效，必须基于最新构建重新验证与确认。
+     - 若本轮包含桌面 CUA 或本机体验验收，被测构建必须来自**对应精确 40 位 Head SHA 的干净检出**，并按实际运行形态绑定产物身份、在合入前再次复核一致：
+       - **桌面应用（`.app`）验收**：任务书与回执同时记录精确 40 位源码 SHA 以及**实际启动的完整 `.app` 包文件清单摘要（digest/manifest）**；
+       - **纯浏览器 / WebUI 验收**（由本地 daemon 直接托管构建后的 UI，不打 Electron 包）：记录精确 40 位源码 SHA 以及**实际运行的 daemon 与 UI 构建产物清单摘要**。
+       - 凡验收后源码或上述被测产物清单摘要任一部分发生变化，既有 CUA 回执与 owner 体验确认同时失效，必须基于最新构建重新验证与确认。
   4. **零传话自修闭环**：仅当 Codex CLI 进程退出码为 `0` 且 `$OUT` 明确给出 `VERDICT: PASS` 与精确匹配的 40 位 `Verified SHA` 时才算本轮通过。若返回 `FAIL`，Antigravity 直接读取 `$OUT` 中的阻塞项，在开发 worktree 中修复、自测并提交新 SHA，清理旧隔离 worktree 后对新 SHA 使用新的 `$OUT` 再次调用 Codex CLI 复审。若遇产品/架构分歧、连续阻塞或本机锁屏/权限弹窗（`BLOCKED`），立即停下向 owner 汇报决策，不盲目死循环。
   5. **用完即清**：每轮验收结束后立即执行 `git worktree remove --force "$T/review"`，并按第 5 节文件删除硬规矩执行 `rm -rf -- "${T:?}"`（`$OUT` 回执保留在隔离目录外的本地日志路径）。
 - **验收通道分工**：
@@ -60,7 +63,7 @@ owner 2026-12-03 修订（在 2026-12-02 规则基础上升级为「Antigravity 
 1. **日常开发面向 `dev`**：新功能、修复和流程调整，默认从最新 `origin/dev` 建独立分支（Antigravity 使用 `agy/<issue-key>-<主题>`，如 `agy/cla-12-tray-menu`；owner 明确交由 Codex 修改时使用 `codex/<主题>`），在隔离 worktree 中开发、自测。日常 PR 的目标是 `dev`；同步基线时 merge 最新 `dev`，不 force-push，不 rebase 已 push 的分支。未完成或暂不发布的功能留在开发分支。
 2. **PR 粒度与审查**：一个 PR 对应一个完整的功能或修复，不人为按行数拆分；diff（不含 lockfile 与生成文件）超过约 1500 行时，按跨模块整体 + 分模块方式拆开审查；超过约 5000 行或审查者报告无法读完时，按可独立审查与验收的边界拆 PR。改动涉及子进程、并发、关闭或清理顺序、错误路径、macOS 原生代码、数据迁移或合入门禁（CI 与本规则）时，除常规跨模型独立审查外，需加做一轮多角度风险审查。
 3. **多片功能集成分支（可选）**：当大功能必须拆成多片顺序开发时，可从最新 `origin/dev` 建 `agy/<功能>-integration`；各片 PR 以集成分支为目标（不触发 `dev` CI、不打 `frozen`），且中间切片的**分支名、提交信息、PR 标题与描述均不带可触发 Linear 自动关闭的 `CLA-xx` 编号或 closing 关键词**（例如切片分支命名为 `agy/<功能>-slice-1`；仅在已核实 Linear GitHub Integration 对集成分支配置了 `no action` 合并规则后才可放宽命名限制），各自完成审查后合入集成分支；全部完成后再统一开一个集成分支 → `dev` 的集成 PR（关联对应工单号），写齐独立审查结论并加 `frozen` 跑一次完整 CI。合入 `dev` 后再确认并记录工单 `Done`（若因联动被误标 `Done`，须以最终集成 PR 实际合入 `dev` 为准并及时修正）。
-4. **合入 `dev` 条件（默认先体验再合入）**：完成必要自动化检查、Codex CLI 跨模型独立审查及本次需要的验收（涉及桌面或界面体验时须由对应精确 40 位 Head SHA 的干净检出构建，并记录实际启动应用包内 `app.asar`、`daemon/dist/cli.js`、`ui/dist/index.html` 的 SHA-256 绑定证据），并解决评审线程、通过 `CI gate` 后，涉及用户可见行为的改动默认先交付 owner 本地体验确认（除非 owner 明确指示“验收通过直接合入 `dev`”），获确认后再在准确 Head SHA 上合入 `dev`。若确认后源码、被测包或可见行为任一部分再次变更，原有 CUA 回执与 owner 确认同时失效，须基于最新构建重新验证与确认。
+4. **合入 `dev` 条件（默认先体验再合入）**：完成必要自动化检查、Codex CLI 跨模型独立审查及本次需要的验收（涉及桌面应用或浏览器界面体验时，须由对应精确 40 位 Head SHA 的干净检出构建，桌面验收绑定完整启动 `.app` 包清单摘要、纯浏览器验收绑定实际托管的 daemon/UI 构建产物清单摘要，并在合入前复核一致），并解决评审线程、通过 `CI gate` 后，涉及用户可见行为的改动默认先交付 owner 本地体验确认（除非 owner 明确指示“验收通过直接合入 `dev`”），获确认后再在准确 Head SHA 上合入 `dev`。若确认后源码、被测产物清单摘要或可见行为任一部分再次变更，原有 CUA 回执与 owner 确认同时失效，须基于最新构建重新验证与确认。
 5. **Owner 本地验收直通规则**：owner 在本机 Mac 本地验收时提出的建议、意见和修改需求，由当前协助的代理（Antigravity 或 Codex）完成本地修改并交给 owner 验收。owner 明确表示“OK”“验收通过”“可以合入”等认可后，默认指将本次验收过的提交合入 `dev`，不再要求额外模型审查或二次确认合入；PR 描述须记录 owner 需求、修改、验收结果与对应提交 SHA，独立审查结论填写“owner 已在本机本地验收通过，按本地验收规则直接合入”。自动化检查、`frozen` 和 GitHub 分支保护照旧执行；认可不覆盖后续产品行为变化。
 6. **`dev` 集成原则**：`dev` 用于集成、内部试用和集中验收，应保持可运行。单项功能通过不等于整批发布通过。合入后发现阻塞问题，先修复或通过新 PR revert，不通过挑选提交绕过问题。
 7. **`dev → main` 提升**：owner 决定何时集中把 `dev` 提升到 `main`，不存在自动合入或自动发版授权。准备发布时，由 Antigravity 汇总该版本 Milestone 下的功能、验收结果和准确源码 SHA，起草 Release Notes 并开 `dev → main` PR；若需在 `dev` 继续开发的同时固定本批候选，可从选定的 `dev` SHA 建 `agy/promote-<版本>`（或 `codex/promote-<版本>`）分支。候选必须包含选定 SHA 的全部历史，不随意 cherry-pick。
@@ -144,7 +147,7 @@ owner 可直接指定 Mac Codex 按 `.agents/skills/release-mac/SKILL.md` 做发
 
 - 严禁触碰 owner 日常自用的 `~/.vonvon-bot`、`com.vonvon.bot.daemon`、bridge 和 `/Applications/Vonvon Bot.app`（除非获得下文所述 owner 明确授权）。
 - 默认本地预览与桌面验收一律使用**独立路径的打包产物**并在单条启动命令前显式传入隔离的 `VONVON_HOME` 与 `VONVON_DESKTOP_TEST_HOME`，严禁覆盖 `/Applications/Vonvon Bot.app` 或触碰生产 `~/.vonvon-bot` 与 `com.vonvon.bot.daemon`。
-- 替换 `/Applications/Vonvon Bot.app` 前，必须先检查生产 LaunchAgent（`com.vonvon.bot.daemon`）的可执行文件指向：若生产守护进程指向 `/Applications/Vonvon Bot.app` 内部路径，覆盖安装该应用包会导致后续重启加载预览代码访问生产数据目录。因此，**仅当 owner 明确授权直接在其日常环境用预览版替换安装（并接受预览代码配合日常环境与守护进程运行）时**，才允许替换 `/Applications/Vonvon Bot.app`；替换前须确认原版本备份（如 `~/.vonvon-bot-app-backup-<原版本>`）完整存在，并使用 `packages/desktop/entitlements.plist` 与 Developer ID Application 签名打包。若 owner 未明确授权预览代码访问生产数据，则必须将预览 App 放在独立路径启动，不得替换 `/Applications/Vonvon Bot.app`。无论何种情况，均严禁改动 owner 其余生产 Bot 配置或测试清单之外的群组。
+- 替换 `/Applications/Vonvon Bot.app` 前，必须先检查生产 LaunchAgent（`com.vonvon.bot.daemon`）的完整 `ProgramArguments`（同时核查可执行文件与 daemon 入口脚本指向）：若任一目标指向 `/Applications/Vonvon Bot.app` 内部路径或无法核验，覆盖安装该应用包会导致后续重启加载预览代码访问生产数据目录。因此，**仅当 owner 明确授权直接在其日常环境用预览版替换安装（并接受预览代码配合日常环境与守护进程运行）时**，才允许替换 `/Applications/Vonvon Bot.app`；替换前须确认原版本备份（如 `~/.vonvon-bot-app-backup-<原版本>`）完整存在，并使用 `packages/desktop/entitlements.plist` 与 Developer ID Application 签名打包。若 owner 未明确授权预览代码访问生产数据（或上述指向无法核验），则必须将预览 App 放在独立路径启动，不得替换 `/Applications/Vonvon Bot.app`。无论何种情况，均严禁改动 owner 其余生产 Bot 配置或测试清单之外的群组。
 - 隔离的 `HOME`、`VONVON_HOME`、userData 和 `VONVON_DESKTOP_TEST_HOME` **只写在单条被测命令前面**（例如 `HOME="$T/home" VONVON_HOME="$T/vh" npx vitest run`），不在 shell 中赋值或 `export`。`git`、`gh` 和签名/公证命令使用本机正常账号和钥匙串。
 - 涉及 launchd / 装卸后台服务的测试命令，必须显式传入非 `$HOME/.vonvon-bot` 的 `VONVON_HOME`，确保任务名带数据目录哈希而不影响 owner 的 `com.vonvon.bot.daemon`。
 
