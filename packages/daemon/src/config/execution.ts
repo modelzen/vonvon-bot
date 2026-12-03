@@ -129,9 +129,35 @@ export function botBackendId(bot: AppPreferences | undefined): string {
  * its record's backend, so a model meant for the other backend never reaches it. The backends
  * compared are the ones sessions run on and saves check against: a removed id counts as Codex.
  */
-function configuredModelEfforts(access: ProjectModelAccess, modelId: string): ReasoningEffort[] {
+export function configuredModelEfforts(access: Pick<ProjectModelAccess, 'efforts' | 'modelEfforts'>, modelId: string): ReasoningEffort[] {
   const perModel = access.modelEfforts?.[modelId];
   return perModel?.length ? perModel : access.efforts;
+}
+
+/** Resolve legacy empty per-model effort overrides (`[]`) onto inherited group efforts for effort-capable models. */
+export function effectiveProjectModelAccess(access: ProjectModelAccess, catalog: ModelInfo[] = []): ProjectModelAccess {
+  if (!access.modelEfforts) return access;
+  const modelEfforts = Object.fromEntries(
+    Object.entries(access.modelEfforts).map(([id, list]) => {
+      if (list.length) return [id, [...list]];
+      const model = catalog.find(m => m.id === id);
+      if (model && !model.supportedEfforts.length) return [id, []];
+      const inherited = configuredModelEfforts(access, id);
+      return [id, model ? inherited.filter(e => model.supportedEfforts.includes(e)) : [...inherited]];
+    }),
+  );
+  const defaultModel = access.defaultModel ?? access.models[0];
+  const defaultEfforts = defaultModel ? (modelEfforts[defaultModel] ?? configuredModelEfforts(access, defaultModel)) : [];
+  const defaultModelInfo = defaultModel ? catalog.find(m => m.id === defaultModel) : undefined;
+  const defaultEffort = defaultModelInfo && !defaultModelInfo.supportedEfforts.length
+    ? undefined
+    : access.defaultEffort && (!defaultEfforts.length || defaultEfforts.includes(access.defaultEffort))
+      ? access.defaultEffort
+      : defaultEfforts[0];
+  const result: ProjectModelAccess = { ...access, modelEfforts };
+  if (defaultEffort) result.defaultEffort = defaultEffort;
+  else delete result.defaultEffort;
+  return result;
 }
 
 export function resolveModelPreference({ bot, group }: ExecutionLayers, backendId: string): ModelPreference | undefined {

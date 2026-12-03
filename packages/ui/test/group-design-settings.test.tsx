@@ -174,6 +174,8 @@ it('rejects missing catalogs and model/Effort combinations with no intersection'
   // Old global allowsets can contain a native effort used only by an unselected model.
   expect(modelAccessProblem({...value, models: ['actual-a'], efforts: ['low', 'high']}, catalog)).toBeUndefined();
   expect(modelAccessProblem({...value, models: ['actual-a'], modelEfforts: {'actual-a': ['low', 'high']}}, catalog)).toContain('已不可用');
+  // Legacy empty per-model effort overrides inherit the group effort set for effort-capable models.
+  expect(modelAccessProblem({...value, models: ['actual-a', 'actual-b'], efforts: ['low', 'high'], modelEfforts: {'actual-a': ['low'], 'actual-b': []}}, catalog)).toBeUndefined();
   expect(modelAccessProblem({...value, models: ['no-effort'], efforts: []}, catalog)).toBeUndefined();
   expect(modelAccessProblem({...value, models: []}, catalog)).toContain('至少');
   expect(modelAccessProblem(value)).toContain('暂不可用');

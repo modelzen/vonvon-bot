@@ -91,3 +91,27 @@ it('drops old policies for unselected models without broadening selected permiss
   expect(next.modelServiceTiers).toEqual({alpha: ['fast']});
   expect(value.modelServiceTiers?.retired).toEqual(['ultrafast']);
 });
+
+it('inherits aggregate efforts for legacy empty per-model overrides while keeping effortless models empty', () => {
+  const withFlat: ModelCatalog['models'] = [
+    ...models,
+    {id: 'flat', displayName: 'Flat', description: '', hidden: false, isDefault: false, supportedEfforts: [], defaultEffort: 'medium'},
+  ];
+  const legacy: Value = {
+    backend: 'dsh-acp',
+    models: ['alpha', 'beta', 'flat'],
+    efforts: ['low', 'high'],
+    modelEfforts: {alpha: ['low', 'high'], beta: [], flat: []},
+    defaultModel: 'alpha',
+    defaultEffort: 'high',
+  };
+  expect(allowedEfforts(legacy, 'beta')).toEqual(['low', 'high']);
+  const next = editModelAccess(legacy, withFlat, {type: 'defaultEffort', ids: ['alpha'], effort: 'low'}).value!;
+  expect(next.defaultModel).toBe('alpha');
+  expect(next.defaultEffort).toBe('low');
+  expect(next.modelEfforts).toEqual({alpha: ['low', 'high'], beta: ['low', 'high'], flat: []});
+  const switched = editModelAccess(legacy, withFlat, {type: 'defaultModel', id: 'beta'}).value!;
+  expect(switched.defaultModel).toBe('beta');
+  expect(switched.defaultEffort).toBe('high');
+  expect(switched.modelEfforts?.beta).toEqual(['low', 'high']);
+});
