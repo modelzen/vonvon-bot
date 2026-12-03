@@ -1079,7 +1079,9 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
               }
               p.defaultModel = p.modelAccess.defaultModel ?? p.modelAccess.models[0];
               const supported = allowedCatalog?.find(m => m.id === p.defaultModel)?.supportedEfforts;
-              const allowed: ReasoningEffort[] = p.defaultModel ? p.modelAccess.modelEfforts?.[p.defaultModel] ?? p.modelAccess.efforts : p.modelAccess.efforts;
+              const allowed: ReasoningEffort[] = p.defaultModel
+                ? (p.modelAccess.modelEfforts?.[p.defaultModel]?.length ? p.modelAccess.modelEfforts[p.defaultModel]! : p.modelAccess.efforts)
+                : p.modelAccess.efforts;
               const valid = supported ? allowed.filter((effort: ReasoningEffort) => supported.includes(effort)) : allowed;
               p.defaultEffort = p.modelAccess.defaultEffort && valid.includes(p.modelAccess.defaultEffort) ? p.modelAccess.defaultEffort : valid[0];
               p.modelAccess.defaultModel = p.defaultModel;

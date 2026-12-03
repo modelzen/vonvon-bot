@@ -1,6 +1,10 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { safeBackendId, bindModeFor } from '../src/bot/handle-message';
 import { assertBackendUsable } from '../src/project/lifecycle';
+import { writeNodeExecutable } from './helpers/node-executable';
 
 /**
  * 「创建时选后端」的两道关：飞书表单值的防伪收口（safeBackendId）+ 落地前的可用性
@@ -54,5 +58,33 @@ describe('assertBackendUsable —— 落地前校验「已下载 + 支持该档�
     // 泛化：任意 catalog 未收录的 id（含已删除的旧后端、表单伪造值）都不在 projectCreatableBackends，故当场拒。
     expect(() => assertBackendUsable('no-such-backend', 'full')).toThrow(/不可用/);
     expect(() => assertBackendUsable('no-such-backend', 'qa')).toThrow(/不可用/);
+  });
+
+  it('已安装的外部 ACP CLI（Antigravity / DeepSeek Harness）允许直接用于建群与绑定，未安装时给明确安装提示', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vonvon-acp-usable-'));
+    const savedAgy = process.env.ANTIGRAVITY_BIN;
+    const savedDsh = process.env.DSH_BIN;
+    try {
+      const agyBin = writeNodeExecutable(dir, 'agy', 'console.log("1.5.22");').bin;
+      const dshBin = writeNodeExecutable(dir, 'dsh', 'console.log("0.2.2");').bin;
+      process.env.ANTIGRAVITY_BIN = agyBin;
+      process.env.DSH_BIN = dshBin;
+      for (const backend of ['antigravity-acp', 'dsh-acp'] as const) {
+        for (const mode of ['qa', 'write', 'full'] as const) {
+          expect(() => assertBackendUsable(backend, mode)).not.toThrow();
+        }
+      }
+
+      process.env.ANTIGRAVITY_BIN = join(dir, 'missing-agy');
+      process.env.DSH_BIN = join(dir, 'missing-dsh');
+      expect(() => assertBackendUsable('antigravity-acp', 'write')).toThrow(/尚未在本机安装|未找到可执行文件/);
+      expect(() => assertBackendUsable('dsh-acp', 'write')).toThrow(/尚未在本机安装|未找到可执行文件/);
+    } finally {
+      if (savedAgy === undefined) delete process.env.ANTIGRAVITY_BIN;
+      else process.env.ANTIGRAVITY_BIN = savedAgy;
+      if (savedDsh === undefined) delete process.env.DSH_BIN;
+      else process.env.DSH_BIN = savedDsh;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

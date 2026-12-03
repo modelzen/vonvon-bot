@@ -38,6 +38,9 @@ export function assertBackendUsable(backend: string | undefined, mode: Permissio
   if (entry && isInstallable(entry)) {
     throw new Error(`「${entry.displayName}」尚未下载——请到 Web 控制台「后端 Agent」页点「下载」装好后，再回卡片选用。`);
   }
+  if (entry && entry.dep.kind === 'external-cli' && (!entry.supportedModes || entry.supportedModes.includes(mode))) {
+    throw new Error(`「${entry.displayName}」尚未在本机安装或未找到可执行文件：${entry.dep.detectHint}`);
+  }
   throw new Error(`所选后端「${backend}」当前不可用（未下载或不支持该权限档），请回卡片重新选择`);
 }
 

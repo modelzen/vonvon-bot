@@ -12,6 +12,7 @@ import type { AcpProviderSpec } from '../src/agent/acp/types';
 import { permissionTable } from '../src/agent/permission';
 import { antigravityTable, parseAntigravityNative } from '../src/agent/permission/antigravity';
 import { dshTable, parseDshNative } from '../src/agent/permission/dsh';
+import { projectModelAllowed, projectModelCatalog, resolveModelPreference } from '../src/config/execution';
 import { readProviderBin, readServiceCodexBin, saveProviderBins, saveServiceCodexBin } from '../src/service/codex-bin';
 import { writeNodeExecutable } from './helpers/node-executable';
 
@@ -685,11 +686,52 @@ describe('ACP backend engine (Antigravity & DeepSeek Harness)', () => {
     expect(grouped.map(m => m.vendor)).toEqual(['DeepSeek', 'OpenAI']);
     expect(grouped[0]?.isDefault).toBe(true);
 
-    // Dynamic thought_level appearing on startThread, resumeThread, and turn-level model switch:
+    // Dynamic thought_level appearing on discovery (eager per-model probe), startThread, resumeThread, and turn-level model switch:
     delete process.env.MOCK_ACP_GROUPED_MODELS;
     process.env.MOCK_ACP_DYNAMIC_EFFORT = '1';
     process.env.MOCK_ACP_LOG = logFile;
     clearAcpBackendCaches();
+
+    const eagerDiscovered = await backend.listModels({ refresh: true });
+    expect(eagerDiscovered.find(m => m.id === 'base-fast')).toMatchObject({ isDefault: true, supportedEfforts: [] });
+    expect(eagerDiscovered.find(m => m.id === 'reasoner-pro')).toMatchObject({
+      isDefault: false,
+      supportedEfforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    });
+
+    // Empty modelEfforts[id] residue falls back to access.efforts instead of dropping the selected model.
+    const dshGroup = {
+      cwd: dir,
+      backend: 'dsh-acp',
+      defaultModel: '["deepseek-official","deepseek-flash"]',
+      modelAccess: {
+        backend: 'dsh-acp',
+        models: ['["deepseek-official","deepseek-v4-flash"]', '["deepseek-official","deepseek-flash"]'],
+        efforts: ['off', 'low', 'high', 'max'],
+        defaultModel: '["deepseek-official","deepseek-flash"]',
+        modelEfforts: {
+          '["deepseek-official","deepseek-v4-flash"]': ['off', 'low', 'high', 'max'],
+          '["deepseek-official","deepseek-flash"]': [],
+        },
+      },
+    };
+    const dshLiveCatalog = [
+      { id: '["deepseek-official","deepseek-v4-flash"]', displayName: 'V4 Flash', description: '', supportedEfforts: ['off', 'low', 'high', 'max'], defaultEffort: 'high', isDefault: true, hidden: false },
+      { id: '["deepseek-official","deepseek-flash"]', displayName: 'V4.1 Flash', description: '', supportedEfforts: ['off', 'low', 'high', 'max'], defaultEffort: 'high', isDefault: false, hidden: false },
+    ];
+    expect(projectModelCatalog(dshGroup, 'dsh-acp', dshLiveCatalog).map(m => m.id)).toEqual([
+      '["deepseek-official","deepseek-v4-flash"]',
+      '["deepseek-official","deepseek-flash"]',
+    ]);
+    expect(projectModelAllowed(dshGroup, 'dsh-acp', '["deepseek-official","deepseek-flash"]', 'high', dshLiveCatalog)).toBe(true);
+    expect(resolveModelPreference({ group: dshGroup }, 'dsh-acp')).toMatchObject({
+      model: '["deepseek-official","deepseek-flash"]',
+      effort: 'off',
+    });
+
+    clearAcpBackendCaches();
+    writeFileSync(logFile, '');
 
     const started = await backend.startThread({ cwd: dir, mode: 'full', model: 'reasoner-pro', effort: 'high' });
     await started.close();
