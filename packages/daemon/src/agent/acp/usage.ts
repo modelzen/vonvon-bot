@@ -42,14 +42,14 @@ function matchKnownGroup(raw: string): { key: string; displayName: string } | nu
   return null;
 }
 
-function classifyWindow(label: string): { slot: 'primary' | 'secondary'; windowSeconds: number; isRemaining: boolean } | null {
+function classifyWindow(label: string): { windowSeconds: number; isRemaining: boolean } | null {
   const trimmed = label.trim();
   const fiveHour = /^five\s+hour\s+limit\s+(remaining|used)$/i.exec(trimmed);
-  if (fiveHour) return { slot: 'primary', windowSeconds: 18000, isRemaining: fiveHour[1]!.toLowerCase() === 'remaining' };
+  if (fiveHour) return { windowSeconds: 18000, isRemaining: fiveHour[1]!.toLowerCase() === 'remaining' };
   const weekly = /^weekly\s+limit\s+(remaining|used)$/i.exec(trimmed);
-  if (weekly) return { slot: 'secondary', windowSeconds: 604800, isRemaining: weekly[1]!.toLowerCase() === 'remaining' };
+  if (weekly) return { windowSeconds: 604800, isRemaining: weekly[1]!.toLowerCase() === 'remaining' };
   const daily = /^daily\s+limit\s+(remaining|used)$/i.exec(trimmed);
-  if (daily) return { slot: 'primary', windowSeconds: 86400, isRemaining: daily[1]!.toLowerCase() === 'remaining' };
+  if (daily) return { windowSeconds: 86400, isRemaining: daily[1]!.toLowerCase() === 'remaining' };
   return null;
 }
 
@@ -79,8 +79,11 @@ function parseResetAt(raw: string | undefined): { ok: true; value?: number } | {
   if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 || tzHour > 23 || tzMinute > 59) {
     return { ok: false };
   }
-  // Reject JS calendar rollovers such as 2026-02-30 becoming 2026-03-02.
-  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  // Use setUTCFullYear so years 0000-0099 (e.g. Go time.Time zero 0001-01-01) are not remapped to 1900+,
+  // while still rejecting JS calendar rollovers such as 2026-02-30 becoming 2026-03-02.
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  check.setUTCHours(hour, minute, second, 0);
   if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) {
     return { ok: false };
   }
@@ -97,7 +100,7 @@ function parseResetAt(raw: string | undefined): { ok: true; value?: number } | {
  *   Gemini Models\tFive Hour Limit Remaining\t86%\t2026-12-03T11:28:20Z
  */
 export function parseAntigravityUsageOutput(output: string, fetchedAt = Date.now()): AccountUsageBundle {
-  const groups = new Map<string, { name: string; primary?: RateWindow; secondary?: RateWindow }>();
+  const groups = new Map<string, { name: string; windows: Map<number, RateWindow> }>();
   for (const rawLine of output.split(/\r?\n/)) {
     if (!rawLine.trim() || !rawLine.includes('\t')) continue;
     const cols = rawLine.split('\t').map(col => col.trim());
@@ -117,24 +120,40 @@ export function parseAntigravityUsageOutput(output: string, fetchedAt = Date.now
       windowSeconds: classified.windowSeconds,
       ...(reset.value !== undefined ? { resetAt: reset.value } : {}),
     };
-    const bucket = groups.get(knownGroup.key) ?? { name: knownGroup.displayName };
-    if (classified.slot === 'primary') {
-      if (!bucket.primary) bucket.primary = window;
-      else if (!bucket.secondary) bucket.secondary = window;
-    } else {
-      if (!bucket.secondary) bucket.secondary = window;
-      else if (!bucket.primary) bucket.primary = window;
+    const group = groups.get(knownGroup.key) ?? { name: knownGroup.displayName, windows: new Map<number, RateWindow>() };
+    // Deduplicate identical window durations per group so duplicate rows cannot displace another window.
+    if (!group.windows.has(classified.windowSeconds)) {
+      group.windows.set(classified.windowSeconds, window);
     }
-    groups.set(knownGroup.key, bucket);
+    groups.set(knownGroup.key, group);
   }
-  const ordered: RateBucket[] = [...groups.values()].filter(bucket => bucket.primary || bucket.secondary);
+  const ordered: RateBucket[] = [];
+  const overflow: RateBucket[] = [];
+  for (const group of groups.values()) {
+    const sorted = [...group.windows.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([, win]) => win);
+    if (!sorted.length) continue;
+    ordered.push({
+      name: group.name,
+      primary: sorted[0],
+      ...(sorted[1] ? { secondary: sorted[1] } : {}),
+    });
+    for (let i = 2; i < sorted.length; i += 2) {
+      overflow.push({
+        name: group.name,
+        primary: sorted[i],
+        ...(sorted[i + 1] ? { secondary: sorted[i + 1] } : {}),
+      });
+    }
+  }
   if (!ordered.length) {
     throw new UsageError('transient', 'Antigravity 没有返回可用的额度信息。');
   }
   const geminiIndex = ordered.findIndex(bucket => bucket.name === 'Gemini 模型');
   const mainIndex = geminiIndex >= 0 ? geminiIndex : 0;
   const main = ordered[mainIndex]!;
-  const extras = ordered.filter((_, index) => index !== mainIndex);
+  const extras = [...ordered.filter((_, index) => index !== mainIndex), ...overflow];
   return {
     profile: { topInvocations: [], dailyBuckets: [] },
     usage: {
