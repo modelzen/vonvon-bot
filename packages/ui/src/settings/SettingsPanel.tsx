@@ -1009,7 +1009,7 @@ export function fullAccessWarning(value: Pick<PermissionView, 'mode' | 'options'
 }
 
 /** Keep the current grant readable; compare the provider's levels only while editing. */
-export function PermissionSummary({section, provider, save}: {section: Section<PermissionView>; provider: string; save: (patch: Partial<PermissionView>, revision: string) => Promise<SettingsReply>}) {
+export function PermissionSummary({section, provider, save, blockedReason}: {section: Section<PermissionView>; provider: string; save: (patch: Partial<PermissionView>, revision: string) => Promise<SettingsReply>; blockedReason?: string}) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [editSession, setEditSession] = useState(0);
@@ -1031,7 +1031,8 @@ export function PermissionSummary({section, provider, save}: {section: Section<P
       footer={section.access.kind === 'readonly' && !hasReadonlyMessage(announcedReadonly, section.access) ? section.access.message : undefined}>
       <SettingsRow title={invalid ? '只读（设置异常）' : value.custom ? '自定义权限' : currentTier?.name ?? value.mode}
         description={description}
-        trailing={<span data-search-title="修改权限"><Button size="sm" onClick={() => {setEditSession(session => session + 1); setOpen(true);}}>{section.access.kind === 'readonly' ? '查看权限' : '修改权限'}</Button></span>}/>
+        trailing={<span data-search-title="修改权限"><Button size="sm" disabled={Boolean(blockedReason)} onClick={() => {setEditSession(session => session + 1); setOpen(true);}}>{section.access.kind === 'readonly' ? '查看权限' : '修改权限'}</Button></span>}/>
+      {blockedReason && <p className="permission-note" role="status">{blockedReason}</p>}
       {fullAccessWarning(value) && <p className="permission-note" role="note">{fullAccessWarning(value)}</p>}
     </SettingsGroup>
     <Editor key={editSession} title="执行权限" section={section} save={savePermission} afterSave={async () => setOpen(false)}
@@ -1056,6 +1057,7 @@ export function ProjectPanel({
   partition,
   independent = false,
   hideJudge = false,
+  permissionBlockedReason,
 }: {
   view: ProjectSettingsView;
   refresh: () => Promise<void>;
@@ -1063,6 +1065,7 @@ export function ProjectPanel({
   partition?: 'model' | 'permission' | 'response' | 'members' | 'run';
   independent?: boolean;
   hideJudge?: boolean;
+  permissionBlockedReason?: string;
 }) {
   const client = useClient();
   const [pickingMembers, setPickingMembers] = useState(false);
@@ -1152,7 +1155,7 @@ export function ProjectPanel({
       <details className="membership-settings-details"><summary>话题模型</summary><SessionPicker view={view} /></details>
       </>}
       {(!partition || partition === 'permission') && <>
-      <PermissionSummary section={permission} provider={backendLabel(view.identity.backend)} save={(patch, revision) => save('permission', patch, revision)}/>
+      <PermissionSummary section={permission} provider={backendLabel(view.identity.backend)} blockedReason={permissionBlockedReason} save={(patch, revision) => save('permission', patch, revision)}/>
       </>}
       {(!partition || partition === 'members') && <>
       {!partition && <h2 className="membership-settings-heading">回复规则</h2>}

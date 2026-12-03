@@ -259,3 +259,38 @@ it('keeps new-message handling visible within chat settings while advanced smart
   expect(html).toContain('Claude 暂不支持立即插话');
   expect(html).not.toContain('aria-label="新消息处理"');
 });
+
+it('stacks custom native permission choices vertically and disables permission editing when Provider draft is unsaved', async () => {
+  const {NativePermissionFields} = await import('../src/settings/NativePermissionFields');
+  const {PermissionSummary} = await import('../src/settings/SettingsPanel');
+  const fieldsHtml = renderToStaticMarkup(
+    <NativePermissionFields
+      fields={[{
+        key: 'mode',
+        label: '权限模式',
+        native: 'mode',
+        kind: 'choice',
+        choices: [
+          {value: 'default', label: '手动确认', native: 'default', hint: '拒绝未确认编辑'},
+          {value: 'accept-edits', label: '自动接受编辑', native: 'accept-edits', hint: '允许工作区内编辑'},
+        ],
+      }]}
+      value={{mode: 'accept-edits'}}
+      disabled={false}
+      onChange={() => {}}
+    />,
+  );
+  expect(fieldsHtml).toContain('setting-choices--stacked');
+
+  const view = fixture();
+  const blockedHtml = renderToStaticMarkup(
+    <PermissionSummary
+      section={view.sections.permission}
+      provider="Antigravity"
+      blockedReason="已选择切换到 DeepSeek Harness，请先保存上方模型设置后再修改其执行权限。"
+      save={async () => ({kind: 'refused', code: 'x', message: 'x'})}
+    />,
+  );
+  expect(blockedHtml).toContain('已选择切换到 DeepSeek Harness，请先保存上方模型设置后再修改其执行权限。');
+  expect(blockedHtml).toMatch(/<button[^>]*disabled=""[^>]*><span>修改权限<\/span><\/button>/);
+});

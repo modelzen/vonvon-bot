@@ -134,6 +134,14 @@ function DmConversation({section, save}: {section: NonNullable<GroupSections['co
   </section></div>;
 }
 
+function DraftBackendSync({draftBackend, savedBackend, onChange}: {draftBackend: string; savedBackend: string; onChange: (pending: string | undefined) => void}) {
+  useEffect(() => {
+    onChange(draftBackend !== savedBackend ? draftBackend : undefined);
+    return () => onChange(undefined);
+  }, [draftBackend, savedBackend, onChange]);
+  return null;
+}
+
 export function GroupSettingsContent({view, refresh, tab, tools, member, snapshot, onChanged, onProject, onOpenTools, onOpenProviders, onOpenSecrets, responseHeader, dm, agent, botName, groupName}: Omit<Props, 'scope'> & {view: ProjectSettingsView; refresh: () => Promise<void>}) {
   const client = useClient();
   const where = useActiveDevice();
@@ -142,6 +150,7 @@ export function GroupSettingsContent({view, refresh, tab, tools, member, snapsho
   const outerReadonly = useContext(AnnouncedReadonlyMessages);
   const sections = view.sections;
   const [rulesExpanded, setRulesExpanded] = useState(false);
+  const [pendingBackend, setPendingBackend] = useState<string | undefined>(undefined);
   const [confirmedFullAccess, setConfirmedFullAccess] = useState<{backend: string; resetKey: string | number} | null>(null);
   const modelAccessResetKey = useRef<string | number | undefined>(undefined);
   const currentPermissionRestricted = !dm && (sections.permission.stored.mode !== 'full' || sections.permission.effective.mode !== 'full');
@@ -206,11 +215,14 @@ export function GroupSettingsContent({view, refresh, tab, tools, member, snapsho
         fieldLabels={{models: '模型', defaultModel: '模型', modelServiceTiers: '模型', efforts: '模型', modelEfforts: '模型', defaultEffort: '模型', backend: 'Provider', confirmFullAccess: '权限升级确认', settings: '模型设置'}}
         render={(draft, set, disabled, _commit, resetKey, _discard, fieldIssues) => {
           modelAccessResetKey.current = resetKey;
-          return <ModelAccessFields fieldIssues={fieldIssues} botId={view.scope.botId} value={draft} onChange={set} disabled={disabled} providers={providers} onCatalog={rememberCatalog}
-            onCheckProviders={discovery.retry} checkingProviders={discovery.checking}
-            onOpenProviders={onOpenProviders} dm={dm} permissionName={dm ? undefined : sections.permission.stored.options.tiers.find(tier => tier.tier === sections.permission.stored.mode)?.name} savedBackend={view.identity.backend}
-            needsFullAccessConfirm={requiresFullAccessConfirm(draft.backend)} confirmFullAccess={isFullAccessConfirmed(draft.backend, resetKey)}
-            onConfirmFullAccessChange={checked => setConfirmedFullAccess(checked ? {backend: draft.backend, resetKey} : null)}/>;
+          return <>
+            <DraftBackendSync draftBackend={draft.backend} savedBackend={view.identity.backend} onChange={setPendingBackend}/>
+            <ModelAccessFields fieldIssues={fieldIssues} botId={view.scope.botId} value={draft} onChange={set} disabled={disabled} providers={providers} onCatalog={rememberCatalog}
+              onCheckProviders={discovery.retry} checkingProviders={discovery.checking}
+              onOpenProviders={onOpenProviders} dm={dm} permissionName={dm ? undefined : sections.permission.stored.options.tiers.find(tier => tier.tier === sections.permission.stored.mode)?.name} savedBackend={view.identity.backend}
+              needsFullAccessConfirm={requiresFullAccessConfirm(draft.backend)} confirmFullAccess={isFullAccessConfirmed(draft.backend, resetKey)}
+              onConfirmFullAccessChange={checked => setConfirmedFullAccess(checked ? {backend: draft.backend, resetKey} : null)}/>
+          </>;
         }}
         validate={value => {
           if (!providers.some(provider => provider.id === value.backend)) return `这个 Provider 现在不可用，先${onDevice(where, '安装')}并配置好。`;
@@ -219,7 +231,7 @@ export function GroupSettingsContent({view, refresh, tab, tools, member, snapsho
           if (requiresFullAccessConfirm(value.backend) && !isFullAccessConfirmed(value.backend)) return `切换到 ${backendLabel(value.backend)} 必须同时将本群权限升级为「完全访问」，请先勾选上方确认框。`;
           return undefined;
         }}/> : <MissingSection/>)}
-      {(tab === 'model' || tab === 'permission') && (dm ? <DmFixedSettings view={view}/> : <ProjectPanel view={view} refresh={refresh} partition="permission" independent/>)}
+      {(tab === 'model' || tab === 'permission') && (dm ? <DmFixedSettings view={view}/> : <ProjectPanel view={view} refresh={refresh} partition="permission" independent permissionBlockedReason={pendingBackend ? `已选择切换到 ${backendLabel(pendingBackend)}，请先保存上方模型设置后再修改其执行权限。` : undefined}/>)}
       {tab === 'model' && !dm && <GroupWorkspaceSection key={`${view.scope.botId}:${view.scope.projectName}`} view={view} member={member} snapshot={snapshot} onRefresh={refresh} onChanged={onChanged} onProject={onProject}/>}
       {tab === 'response' && <>
         <section className="gd-conversation-section" aria-label="聊天方式">

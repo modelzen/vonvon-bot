@@ -5,8 +5,11 @@ import type {Agent, BackendAccount} from '@vonvon/protocol';
 import {useClient} from './client-context';
 import {readUsage, type Usage} from './management/usage-data';
 import {useJudgeUsage} from './management/JudgeUsage';
-import {ClaudeUsagePanel, CodexUsagePanel, JevUsagePanel} from './UsagePanels';
+import {ClaudeUsagePanel, CodexUsagePanel, AntigravityUsagePanel, JevUsagePanel} from './UsagePanels';
+import {ProviderIcon} from './settings/ProviderBadge';
 import './now-usage.css';
+
+const USAGE_BACKENDS = new Set(['codex-appserver', 'claude-agent', 'antigravity-acp']);
 
 type ReaderClient = Pick<VonvonClient, 'environment' | 'collaboration'>;
 export type NowProvider = {id: string; name: string; account: BackendAccount; data?: Usage; loading?: boolean; problem?: string};
@@ -28,8 +31,9 @@ export async function readNowProviders(client: ReaderClient, publish: (update: P
   const catalog = await client.environment({type: 'backendCatalog'});
   if (catalog.kind !== 'backends') throw new Error('暂时无法读取 Provider。');
   await Promise.all(catalog.entries.map(async entry => {
-    if (entry.depState !== 'installed') {publish({kind: 'remove', id: entry.id}); return;}
+    if (entry.depState !== 'installed' || !USAGE_BACKENDS.has(entry.id)) {publish({kind: 'remove', id: entry.id}); return;}
     const claude = entry.id === 'claude-agent';
+    const antigravity = entry.id === 'antigravity-acp';
     let unverified: BackendAccount = {kind: 'unknown'};
     try {
       const login = await client.environment({type: 'backendLogin', id: entry.id, refresh: false});
@@ -44,12 +48,12 @@ export async function readNowProviders(client: ReaderClient, publish: (update: P
       const account = login.account ?? {kind: 'unknown' as const};
       const provider: NowProvider = {id: entry.id, name: entry.displayName, account, ...(configuredApi ? {problem: '账户状态暂无法确认。'} : {})};
       // Claude's stats come from this device's transcripts, so an API account reads them too; the quota column then
-      // says there is no subscription quota. An older daemon refuses that read with its own reason.
-      const readsUsage = claude || (entry.id === 'codex-appserver' && account.kind !== 'api');
+      // says there is no subscription quota. Antigravity reads native CLI quota windows.
+      const readsUsage = claude || antigravity || (entry.id === 'codex-appserver' && account.kind !== 'api');
       publish({kind: 'provider', provider: {...provider, loading: readsUsage}});
       if (!readsUsage) return;
       try {
-        const data = await readUsage(request => client.collaboration(request), false, claude ? 'claude-agent' : undefined);
+        const data = await readUsage(request => client.collaboration(request), false, claude ? 'claude-agent' : antigravity ? 'antigravity-acp' : undefined);
         // An unverifiable API login does not make the stats stale.
         publish({kind: 'provider', provider: {id: entry.id, name: entry.displayName, account, data}});
       } catch (error) {
@@ -126,7 +130,7 @@ export function NowUsage({disabled = false, agents = [], onOpenUsage}: {disabled
     data-pointer-motion={pointerMotion} onPointerDownCapture={event => setPointerMotion(event.pointerType === 'mouse')} onKeyDownCapture={() => setPointerMotion(false)}>
     <header><h2>用量</h2><Tabs.List className="now-provider-tabs" aria-label="选择 Provider" activateOnFocus>
       {providers.map(item => <Tabs.Tab key={item.id} value={item.id} className="now-provider-tab">
-        {(item.id === 'codex-appserver' || item.id === 'claude-agent') && <img src={item.id === 'codex-appserver' ? './agent-icons/codex-light.png' : './agent-icons/claude-code.svg'} alt=""/>}{item.name}
+        <ProviderIcon provider={item.id} size={13}/>{item.name}
       </Tabs.Tab>)}
       <Tabs.Tab value="jev" className="now-provider-tab"><img src="./agent-icons/typesafe.png" alt="" data-round/>Jev</Tabs.Tab>
       <Tabs.Indicator className="now-provider-indicator"/>
@@ -147,7 +151,7 @@ export function NowUsageBody({provider, stale = false}: {provider: NowProvider; 
   if (!data) return <div className="now-usage-content">
     <div className="usage-account"><header className="usage-account-heading"><div className="usage-account-identity"><strong>{provider.name}</strong><span>{nowAccountLabel(provider.account)}</span></div></header><p className="now-usage-empty">{provider.loading ? '正在读取用量…' : provider.problem || (provider.account.kind === 'api' ? 'API 接入暂无法读取额度与每日用量。' : provider.account.kind === 'unknown' ? '暂无账户类型与用量信息。' : '暂无法读取额度与每日用量。')}</p></div>
   </div>;
-  const Panel = provider.id === 'claude-agent' ? ClaudeUsagePanel : CodexUsagePanel;
+  const Panel = provider.id === 'claude-agent' ? ClaudeUsagePanel : provider.id === 'antigravity-acp' ? AntigravityUsagePanel : CodexUsagePanel;
   return <div className="now-usage-content" data-stale={stale || !!provider.problem}>
     <Panel data={data}/>
     {(provider.problem || stale) && <p className="now-usage-notice" role="status">{provider.problem ? '暂无法更新，显示上次读取的数据。' : '连接恢复后更新，当前为上次读取的数据。'}</p>}

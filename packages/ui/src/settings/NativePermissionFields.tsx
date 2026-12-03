@@ -33,7 +33,7 @@ export function NativePermissionFields({fields, value, disabled, onChange}: {fie
     const label = `${field.label}（${field.native}）`;
     const change = (next: unknown) => onChange({...value, [field.key]: next});
     return <SettingsRow key={field.key} className={field.kind === 'switch' ? undefined : 'group-choice-row'} title={label} description={field.hint}
-      trailing={field.kind === 'choice' ? <SettingChoices label={label} value={typeof value[field.key] === 'string' ? value[field.key] as string : ''} disabled={disabled}
+      trailing={field.kind === 'choice' ? <SettingChoices label={label} stacked value={typeof value[field.key] === 'string' ? value[field.key] as string : ''} disabled={disabled}
         choices={(field.choices ?? []).map(choice => ({value: choice.value, label: `${choice.label}（${choice.native}）`, description: choice.hint && <small>{choice.hint}</small>}))} onChange={change}/>
         : field.kind === 'switch' ? <Toggle className="settings-row-switch" label={label} aria-label={label} checked={value[field.key] === true} disabled={disabled} onChange={event => change(event.target.checked)}/>
           : <Domains label={label} value={value[field.key]} disabled={disabled} onChange={change}/>}/>;
