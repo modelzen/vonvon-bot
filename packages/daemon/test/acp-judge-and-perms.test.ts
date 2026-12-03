@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { FULL_ACCESS_WARNING, editSchema } from '@vonvon/protocol';
 import { AcpAgentBackend } from '../src/agent/acp/backend';
 import { closeAllAcpJudgeProcesses, runAcpJudge } from '../src/agent/acp/judge-process';
-import { ANTIGRAVITY_ACP_SPEC, DSH_ACP_SPEC, OPENCODE_ACP_SPEC } from '../src/agent/acp/presets';
+import { ANTIGRAVITY_ACP_SPEC, DSH_ACP_SPEC } from '../src/agent/acp/presets';
 import type { AcpProviderSpec } from '../src/agent/acp/types';
 import { JudgeCallError, type AgentBackend, type ModelInfo } from '../src/agent/types';
 import { createHostSettings } from '../src/admin/host-settings';
@@ -70,11 +70,7 @@ record({
   argv: process.argv.slice(2),
   cwd: process.cwd(),
   env: {
-    OPENCODE_PERMISSION: process.env.OPENCODE_PERMISSION ?? null,
-    OPENCODE_CONFIG_CONTENT: process.env.OPENCODE_CONFIG_CONTENT ?? null,
-    OPENCODE_DISABLE_DEFAULT_PLUGINS: process.env.OPENCODE_DISABLE_DEFAULT_PLUGINS ?? null,
-    OPENCODE_DISABLE_CLAUDE_CODE: process.env.OPENCODE_DISABLE_CLAUDE_CODE ?? null,
-    OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: process.env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS ?? null,
+    DSH_PERMISSION_MODE: process.env.DSH_PERMISSION_MODE ?? null,
   },
   hooksExists: fs.existsSync(path.join(process.cwd(), '.agents', 'hooks.json')),
   hooksContent: fs.existsSync(path.join(process.cwd(), '.agents', 'hooks.json'))
@@ -349,36 +345,31 @@ describe('ACP provider-side verifiable tool-less Judge & Title isolation', () =>
     expect(isProcessAlive(spawn.pid as number)).toBe(false);
   });
 
-  it('keeps OpenCode fail-closed for Judge & Title (no unverifiable zero-tool isolation) and sanitizes Antigravity judge errors', async () => {
+  it('keeps DeepSeek Harness fail-closed for Judge & Title (no unverifiable zero-tool isolation) and sanitizes Antigravity judge errors', async () => {
     const userRepoDir = join(scratchRoot, 'user-repo');
     await mkdir(userRepoDir, { recursive: true });
     const mockBin = await writeMockAcpBinary(scratchRoot, 'mock-agy-leak', STANDARD_JUDGE_MOCK);
 
-    // OpenCode & DeepSeek Harness intentionally have no `toollessPolicy` and must fail closed without spawning.
-    for (const [spec, expectedName] of [
-      [OPENCODE_ACP_SPEC, 'OpenCode'],
-      [DSH_ACP_SPEC, 'DeepSeek Harness'],
-    ] as const) {
-      expect(spec.toollessPolicy).toBeUndefined();
-      const chatOnlyBackend = new AcpAgentBackend(spec, {
-        resolveBinary: () => ({ executable: mockBin, source: 'explicit', candidates: [mockBin] }),
-      });
-      expect(chatOnlyBackend.judge).toBeUndefined();
-      expect(chatOnlyBackend.generateSessionTitle).toBeUndefined();
-      const resolveCalled = vi.fn(() => mockBin);
-      await expect(runAcpJudge(
-        spec,
-        {
-          cwd: userRepoDir,
-          model: 'deepseek/deepseek-reasoner',
-          system: 'judge system',
-          input: 'hello',
-          signal: new AbortController().signal,
-        },
-        resolveCalled,
-      )).rejects.toMatchObject({ kind: 'unavailable', message: `${expectedName} 暂不支持可验证的无工具隔离模式` });
-      expect(resolveCalled).not.toHaveBeenCalled();
-    }
+    // DeepSeek Harness intentionally has no `toollessPolicy` and must fail closed without spawning.
+    expect(DSH_ACP_SPEC.toollessPolicy).toBeUndefined();
+    const chatOnlyBackend = new AcpAgentBackend(DSH_ACP_SPEC, {
+      resolveBinary: () => ({ executable: mockBin, source: 'explicit', candidates: [mockBin] }),
+    });
+    expect(chatOnlyBackend.judge).toBeUndefined();
+    expect(chatOnlyBackend.generateSessionTitle).toBeUndefined();
+    const resolveCalled = vi.fn(() => mockBin);
+    await expect(runAcpJudge(
+      DSH_ACP_SPEC,
+      {
+        cwd: userRepoDir,
+        model: 'deepseek/deepseek-reasoner',
+        system: 'judge system',
+        input: 'hello',
+        signal: new AbortController().signal,
+      },
+      resolveCalled,
+    )).rejects.toMatchObject({ kind: 'unavailable', message: 'DeepSeek Harness 暂不支持可验证的无工具隔离模式' });
+    expect(resolveCalled).not.toHaveBeenCalled();
 
     // Raw stderr / host path must NEVER leak into JudgeCallError.message
     const leakSpec: AcpProviderSpec = {
@@ -611,22 +602,68 @@ describe('Atomic ACP permission upgrade, Bot ACP titles, and Host default ACP ju
     backends = {
       'codex-appserver': fakeBackend('codex-appserver', 'Codex', ['qa', 'write', 'full'], [model('gpt-6-luna', ['low', 'medium'])]),
       'claude-agent': fakeBackend('claude-agent', 'Claude', ['qa', 'write', 'full'], [model('haiku', ['low', 'high'])]),
-      'antigravity-acp': fakeBackend('antigravity-acp', 'Antigravity', ['full'], [model('gemini-4-neon', ['low', 'medium', 'high'])]),
-      'opencode-acp': fakeBackend('opencode-acp', 'OpenCode', ['full'], [model('openai/gpt-5', ['low', 'high'])]),
-      'dsh-acp': fakeBackend('dsh-acp', 'DeepSeek Harness', ['full'], [model('deepseek/deepseek-reasoner', ['low', 'medium', 'high'])]),
+      'antigravity-acp': fakeBackend('antigravity-acp', 'Antigravity', ['qa', 'write', 'full'], [model('gemini-4-neon', ['low', 'medium', 'high'])]),
+      'dsh-acp': fakeBackend('dsh-acp', 'DeepSeek Harness', ['qa', 'write', 'full'], [model('deepseek/deepseek-reasoner', ['low', 'medium', 'high'])]),
     };
   });
 
   it.each([
     ['qa', 'antigravity-acp', 'gemini-4-neon'],
     ['write', 'antigravity-acp', 'gemini-4-neon'],
-    ['qa', 'opencode-acp', 'openai/gpt-5'],
-    ['write', 'opencode-acp', 'openai/gpt-5'],
     ['qa', 'dsh-acp', 'deepseek/deepseek-reasoner'],
     ['write', 'dsh-acp', 'deepseek/deepseek-reasoner'],
   ] as const)(
-    'requires confirmFullAccess when switching a %s group to %s, atomically upgrades to full when confirmed, and allows ACP startThread',
+    'preserves %s permission without requiring confirmFullAccess when switching to multi-tier %s',
     async (initialMode, targetBackend, targetModel) => {
+      const groupName = `grp-keep-${initialMode}-${targetBackend}`;
+      await addProject({
+        name: groupName,
+        chatId: `oc_keep_${initialMode}_${targetBackend.replace('-', '_')}`,
+        cwd: scratchRoot,
+        backend: 'codex-appserver',
+        mode: initialMode,
+        network: initialMode !== 'qa',
+        createdAt: 1,
+        blank: false,
+      });
+
+      const scope = { kind: 'project' as const, botId, projectName: groupName };
+      const o = makeOwner();
+      const view = await o.read(scope) as ProjectSettingsView;
+      const res = await o.save({
+        scope,
+        section: 'modelAccess',
+        revision: view.sections.modelAccess!.revision,
+        patch: {
+          backend: targetBackend,
+          models: [targetModel],
+          efforts: ['low'],
+          defaultModel: targetModel,
+          defaultEffort: 'low',
+        },
+      });
+      expect(res.kind).toBe('saved');
+      const afterSaved = await getProjectByName(groupName);
+      expect(afterSaved?.backend).toBe(targetBackend);
+      expect(afterSaved?.mode).toBe(initialMode);
+      expect(afterSaved?.custom).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['qa', 'antigravity-acp', 'gemini-4-neon'],
+    ['write', 'antigravity-acp', 'gemini-4-neon'],
+    ['qa', 'dsh-acp', 'deepseek/deepseek-reasoner'],
+    ['write', 'dsh-acp', 'deepseek/deepseek-reasoner'],
+  ] as const)(
+    'still requires confirmFullAccess when switching a %s group to a full-only backend (%s)',
+    async (initialMode, targetBackend, targetModel) => {
+      backends[targetBackend] = fakeBackend(
+        targetBackend,
+        targetBackend === 'antigravity-acp' ? 'Antigravity' : 'DeepSeek Harness',
+        ['full'],
+        [model(targetModel, ['low', 'medium', 'high'])],
+      );
       const groupName = `grp-${initialMode}-${targetBackend}`;
       await addProject({
         name: groupName,
@@ -689,7 +726,7 @@ describe('Atomic ACP permission upgrade, Bot ACP titles, and Host default ACP ju
 
       // 3. Real AcpAgentBackend.startThread succeeds immediately with persisted mode === 'full'
       const mockBin = await writeMockAcpBinary(scratchRoot, `mock-start-${targetBackend}`, STANDARD_JUDGE_MOCK);
-      const realSpec = targetBackend === 'antigravity-acp' ? ANTIGRAVITY_ACP_SPEC : OPENCODE_ACP_SPEC;
+      const realSpec = targetBackend === 'antigravity-acp' ? ANTIGRAVITY_ACP_SPEC : DSH_ACP_SPEC;
       const realBackend = new AcpAgentBackend(realSpec, {
         resolveBinary: () => ({ executable: mockBin, source: 'explicit', candidates: [mockBin] }),
       });
@@ -770,26 +807,21 @@ describe('Atomic ACP permission upgrade, Bot ACP titles, and Host default ACP ju
       effort: 'low',
     });
 
-    // OpenCode & DeepSeek Harness (no verifiable zero-tool isolation) must be rejected as Bot title backends
-    for (const [rejectedBackend, rejectedModel] of [
-      ['opencode-acp', 'openai/gpt-5'],
-      ['dsh-acp', 'deepseek/deepseek-reasoner'],
-    ] as const) {
-      const rejectedTitle = await o.save({
-        scope: agentScope,
-        section: 'titles',
-        revision: afterView.sections.titles.revision,
-        patch: {
-          policy: {
-            enabled: true,
-            backend: rejectedBackend,
-            model: rejectedModel,
-            effort: 'low',
-          },
+    // DeepSeek Harness (no verifiable zero-tool isolation) must be rejected as Bot title backend
+    const rejectedTitle = await o.save({
+      scope: agentScope,
+      section: 'titles',
+      revision: afterView.sections.titles.revision,
+      patch: {
+        policy: {
+          enabled: true,
+          backend: 'dsh-acp',
+          model: 'deepseek/deepseek-reasoner',
+          effort: 'low',
         },
-      });
-      expect(rejectedTitle.kind).toBe('rejected');
-    }
+      },
+    });
+    expect(rejectedTitle.kind).toBe('rejected');
   });
 
   it('validates host default ACP judge model requirement and supports snapshotDefaultJudge + freezeGroupJudgeReferences', async () => {

@@ -79,23 +79,21 @@ describe('projectCreatableBackends —— 飞书新建/绑定卡的「可选后�
     expect(ids('full', () => false)).toEqual(['codex-appserver']);
   });
 
-  it('qa 档（外部群）→ codex + 已装的 claude-agent 都可选（两者都支持 qa 档）', () => {
-    expect(ids('qa', () => true)).toEqual(['codex-appserver', 'claude-agent']);
+  it('qa 档（外部群）→ codex + 已装的 claude/antigravity/dsh 都可选（均支持 qa 档）', () => {
+    expect(ids('qa', () => true)).toEqual(['codex-appserver', 'claude-agent', 'antigravity-acp', 'dsh-acp']);
   });
 
-  it('任意权限档：codex 恒在；qa/write 含 claude，full 追加 ACP 后端', () => {
-    for (const mode of ['qa', 'write'] as const) {
-      expect(ids(mode, () => true)).toEqual(['codex-appserver', 'claude-agent']);
+  it('任意权限档：codex 恒在；已装的 claude / antigravity / dsh 均支持 qa/write/full 三档', () => {
+    for (const mode of ['qa', 'write', 'full'] as const) {
+      expect(ids(mode, () => true)).toEqual(['codex-appserver', 'claude-agent', 'antigravity-acp', 'dsh-acp']);
       expect(ids(mode, () => false)).toEqual(['codex-appserver']);
     }
-    expect(ids('full', () => true)).toEqual(['codex-appserver', 'claude-agent', 'antigravity-acp', 'opencode-acp', 'dsh-acp']);
-    expect(ids('full', () => false)).toEqual(['codex-appserver']);
   });
 });
 
-describe('可见 catalog 与注册派生（codex + claude-agent + ACP）', () => {
-  it('visibleCatalog() 含 codex、claude-agent 与首批 ACP 后端（Web 后端页 / 体检页 / picker 数据源）', () => {
-    expect(visibleCatalog().map((e) => e.id)).toEqual(['codex-appserver', 'claude-agent', 'antigravity-acp', 'opencode-acp', 'dsh-acp']);
+describe('可见 catalog 与注册派生（codex + claude-agent + Antigravity + DSH）', () => {
+  it('visibleCatalog() 含 codex、claude-agent、antigravity-acp 与 dsh-acp（Web 后端页 / 体检页 / picker 数据源）', () => {
+    expect(visibleCatalog().map((e) => e.id)).toEqual(['codex-appserver', 'claude-agent', 'antigravity-acp', 'dsh-acp']);
   });
 
   it('Claude Agent SDK 锁一个版本，开发依赖锁同一个（3.11）', () => {
@@ -105,12 +103,11 @@ describe('可见 catalog 与注册派生（codex + claude-agent + ACP）', () =>
   });
 
   it('catalogBackendIds 与 REGISTRY 配对不破', () => {
-    expect([...catalogBackendIds()].sort()).toEqual(['antigravity-acp', 'claude-agent', 'codex-appserver', 'dsh-acp', 'opencode-acp']);
+    expect([...catalogBackendIds()].sort()).toEqual(['antigravity-acp', 'claude-agent', 'codex-appserver', 'dsh-acp']);
     // 工厂存在：每个 id 都能构造出实例。
     expect(createBackend('codex-appserver').id).toBe('codex-appserver');
     expect(createBackend('claude-agent').id).toBe('claude-agent');
     expect(createBackend('antigravity-acp').id).toBe('antigravity-acp');
-    expect(createBackend('opencode-acp').id).toBe('opencode-acp');
     expect(createBackend('dsh-acp').id).toBe('dsh-acp');
   });
 

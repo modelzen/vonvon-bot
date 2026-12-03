@@ -149,6 +149,11 @@ export interface AcpSessionUpdateParams {
 export type AcpToollessPolicy =
   | 'antigravity-pre-tool-deny-hook';
 
+export type AcpPermissionStrategy =
+  | 'antigravity-mode-sandbox'
+  | 'dsh-sandbox-patch'
+  | 'full-only';
+
 export interface AcpProviderSpec {
   /** Backend id registered in BACKEND_CATALOG & REGISTRY (e.g. `antigravity-acp`). */
   readonly id: string;
@@ -163,6 +168,8 @@ export interface AcpProviderSpec {
   readonly fullAccessArgs?: readonly string[];
   /** Extra env vars used ONLY for full-access interactive sessions (NEVER passed to discovery, listThreads, or judge/title helpers). */
   readonly fullAccessEnv?: Readonly<Record<string, string>>;
+  /** Runtime strategy that enforces per-tier and custom native permissions on interactive sessions. */
+  readonly permissionStrategy?: AcpPermissionStrategy;
   /** Verified provider-side mechanism that prevents tool execution during Judge & Title turns. */
   readonly toollessPolicy?: AcpToollessPolicy;
   readonly versionArgs: readonly string[];
@@ -178,9 +185,9 @@ export interface AcpProviderSpec {
   extraSearchDirs(home: string, env: NodeJS.ProcessEnv): string[];
   /** Native config files whose stats should invalidate cached models / status. */
   configFiles?(home: string, env: NodeJS.ProcessEnv): string[];
-  /** Optional retries for transient cold-start JSON-RPC internal errors (e.g. OpenCode -32603). */
+  /** Optional retries for transient cold-start JSON-RPC internal errors. */
   readonly modelListRetries?: number;
-  /** Optional CLI fallback to list models when session/new returns no catalog (e.g. `opencode models`). */
+  /** Optional CLI fallback to list models when session/new returns no catalog. */
   readonly cliListModelsArgs?: readonly string[];
   parseCliModels?(stdout: string): Array<{ id: string; displayName: string; vendor?: string; description?: string }>;
 }

@@ -15,7 +15,7 @@ import { createLibraryProject, projectWithMainFolder, readLibrary, resolveDirect
 import { directoryContext, legacyDirectoryProblems } from './directory-audit';
 import { DirectoryError, directoryError } from '../config/directory-errors';
 import type { PermissionMode } from '../agent/types';
-import { TIER_NETWORK } from '../agent/permission';
+import { permissionTable, tierEffect } from '../agent/permission';
 import { DEFAULT_BACKEND_ID, effectiveDefaultBackend, isBackendEntryInstalled } from '../agent';
 import { catalogById, isInstallable, projectCreatableBackends } from '../agent/catalog';
 import { setAnnouncement } from './announcement';
@@ -256,7 +256,7 @@ export async function createProject(channel: Pick<LarkChannel, 'rawClient'>, req
   await assertBotIdentity(input.bot);
   const initialSettings = await prepareNewGroupSettings({backend, kind:input.kind, judge:input.judge});
   const row = { ...initialSettings, createdAt: Date.now(), origin: 'created' as const, mode, backend,
-    network: TIER_NETWORK[mode], creationRequestId: input.requestId,
+    network: tierEffect(permissionTable(backend), mode).network, creationRequestId: input.requestId,
     ...(input.requestSignature === undefined ? {} : { creationRequestSignature: input.requestSignature }) };
   const noMention = entryNoMention(input);
 
@@ -386,8 +386,9 @@ export async function joinExistingGroup(channel: LarkChannel, request: JoinGroup
       const restored = existingPath || scope.allocatedPath ? undefined : await restorableDirectory(previous, location.dataRoot, root);
       const settings = initialSettings ?? await prepareNewGroupSettings({backend:input.backend || defaultBackend,kind:input.kind,judge:input.judge});
       const chosen = workspace ?? (existingPath ? await admitExistingDirectory(existingPath, location.dataRoot) : restored ?? await scope.prepareDefault());
+      const resolvedBackend = input.backend || defaultBackend;
       return { ...chosen, ...settings, createdAt: Date.now(), origin: 'joined', addedBy: input.addedBy,
-        mode, backend: input.backend || defaultBackend, network: TIER_NETWORK[mode] };
+        mode, backend: resolvedBackend, network: tierEffect(permissionTable(resolvedBackend), mode).network };
     }, location);
     await retireBoundPendingGroup(pendingGroupsFile(location.file), binding.project.chatId);
     return binding;

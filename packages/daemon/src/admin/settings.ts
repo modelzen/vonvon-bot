@@ -8,7 +8,7 @@ import { DEFAULT_DM_SMART_RULES, FULL_ACCESS_WARNING, JUDGE_SELECTION_KINDS, bac
 import type { AgentBackend, ModelInfo, ReasoningEffort } from '../agent/types';
 import { backendIds } from '../agent';
 import { parseModelId } from '../agent/model-id';
-import { permissionTable, PermissionInputError, tableEnv, tierInfo, TIER_NETWORK } from '../agent/permission';
+import { permissionTable, PermissionInputError, tableEnv, tierEffect, tierInfo, TIER_NETWORK } from '../agent/permission';
 import { acceptsBackendEffort, getCompletionReminderConfig, getMaxConcurrentRuns, getPendingPolicy, getRunIdleTimeoutMs, getSessionTitleConfig, getSessionTitleEfforts, type AppConfig, type AppPreferences } from '../config/schema';
 import { paths } from '../config/paths';
 import { admitDirectorySettings, resolveProjectsRootDir } from '../config/directories';
@@ -1075,7 +1075,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
               } else if (groupBackendId(p) !== previousBackend) {
                 delete p.custom;
                 p.mode = currentTier;
-                p.network = TIER_NETWORK[currentTier];
+                p.network = tierEffect(permissionTable(nextBackend), currentTier).network;
               }
               p.defaultModel = p.modelAccess.defaultModel ?? p.modelAccess.models[0];
               const supported = allowedCatalog?.find(m => m.id === p.defaultModel)?.supportedEfforts;
@@ -1102,7 +1102,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
               const wasFull = groupPermission(p).effect.mode === 'full';
               let mode = e.patch.mode ?? effectiveMode(p);
               let effectMode = mode;
-              let network = TIER_NETWORK[mode];
+              let network = tierEffect(table, mode).network;
               let custom: Project['custom'];
               if (e.patch.custom !== undefined && e.patch.custom !== null) {
                 let settings: Record<string, unknown>;
@@ -1116,7 +1116,7 @@ export function createSettingsOwner(deps: SettingsOwnerDeps): T.HostSettings {
                 const stored = table.stored?.(settings) ?? effect;
                 effectMode = matched ?? effect.mode;
                 mode = matched ?? stored.mode;
-                network = matched ? TIER_NETWORK[matched] : stored.network;
+                network = matched ? tierEffect(table, matched).network : stored.network;
                 if (!matched) custom = { backend: backendId, settings };
               }
               const unavailable = tierInfo(table, tableEnv(deps.backendFor(backendId)), effectMode).unavailable;

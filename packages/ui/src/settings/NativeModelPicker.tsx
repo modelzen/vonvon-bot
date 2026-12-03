@@ -128,7 +128,7 @@ export function NativeModelPicker({
       label: backendLabel(backend),
       status: !providerCatalog ? 'loading' : usable && hasModels ? 'ready' : 'unavailable',
       statusNote: providerCatalog ? providerCatalog.error || '当前未读取到可用模型。' : '正在读取模型…',
-      groupByVendor: backend === 'opencode-acp' || backend === 'dsh-acp',
+      groupByVendor: backend === 'dsh-acp',
     };
   });
 

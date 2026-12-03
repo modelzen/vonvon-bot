@@ -4,7 +4,7 @@ import {deviceCopyName, type ActiveDevice} from './client-context';
 /** devices-ui-2 4.1: the words that say which device a page acts on. Remote: 「X」; this computer: 本机 (owner 2026-11-02:
  * a page of this computer says so too, not only a remote one). */
 type Where = Pick<ActiveDevice, 'isRemote' | 'name'>;
-const PROVIDER_NAME: Record<string, string> = {codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity', opencode: 'OpenCode', dsh: 'DeepSeek Harness'};
+const PROVIDER_NAME: Record<string, string> = {codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity', dsh: 'DeepSeek Harness'};
 
 /** Remote: "在「X」上安装"; this computer: "在本机上安装". */
 export function onDevice(where: Where, action: string): string {

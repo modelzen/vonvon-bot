@@ -1,6 +1,6 @@
 import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, extname, join } from 'node:path';
+import { delimiter, dirname, extname, isAbsolute, join } from 'node:path';
 import { paths } from '../../config/paths';
 import { log } from '../../core/logger';
 import { binChildEnv, toolDirectories } from '../../platform/tool-path';
@@ -57,13 +57,31 @@ function isRunnableFile(file: string): boolean {
   }
 }
 
+/**
+ * Build child process env for an ACP CLI executable.
+ * When `bin` sits beside its own `node` runtime (e.g. nvm `~/.nvm/versions/node/v24.x/bin/dsh`),
+ * prepend `dirname(bin)` to `PATH` so `#!/usr/bin/env node` resolves the matching Node runtime
+ * rather than an older `/usr/local/bin/node` from launchd/systemd.
+ */
+export function acpChildEnv(bin: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = binChildEnv(bin, base);
+  if (!IS_WIN && isAbsolute(bin)) {
+    const dir = dirname(bin);
+    if (isRunnableFile(join(dir, 'node'))) {
+      const entries = (env.PATH ?? '').split(delimiter).filter(entry => entry && entry !== dir);
+      env.PATH = [dir, ...entries].join(delimiter);
+    }
+  }
+  return env;
+}
+
 function classifySource(executable: string, isExplicit: boolean): AcpBinarySource {
   if (isExplicit) return 'explicit';
   const normalized = executable.replace(/\\/g, '/').toLowerCase();
   if (normalized.includes('.app/')) return 'app';
   if (normalized.includes('/homebrew/') || normalized.includes('/opt/homebrew/') || normalized.includes('/usr/local/cellar/')) return 'homebrew';
   if (normalized.includes('/node_modules/') || normalized.includes('/.nvm/') || normalized.includes('/npm/')) return 'npm';
-  if (normalized.includes('/.local/bin/') || normalized.includes('/.opencode/bin/') || normalized.includes('/.dsh/bin/')) return 'standalone';
+  if (normalized.includes('/.local/bin/') || normalized.includes('/.dsh/bin/')) return 'standalone';
   return 'unknown';
 }
 
@@ -171,7 +189,7 @@ async function probeAcpVersion(
   try {
     const raw = await runSetupChild(bin, [...versionArgs], {
       cwd: homedir(),
-      env: binChildEnv(bin),
+      env: acpChildEnv(bin),
       signal: new AbortController().signal,
       timeoutMs: IS_WIN ? 15_000 : 4_000,
     });

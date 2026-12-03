@@ -30,7 +30,7 @@ export interface MagpiePickerProvider {
   label: string;
   status: 'ready' | 'needs-setup' | 'loading' | 'unavailable';
   statusNote?: string;
-  /** Group models inside this provider by vendor when multiple vendors are present (e.g. OpenCode). */
+  /** Group models inside this provider by vendor when multiple vendors are present (e.g. DeepSeek Harness). */
   groupByVendor?: boolean;
   onAction?: () => void;
   actionLabel?: string;
@@ -50,21 +50,8 @@ export interface MagpiePickerOption {
   onAction?: () => void;
 }
 
-/** Tiny Magpie-style signal-bar glyph showing relative reasoning intensity at a glance. */
-function EffortBars({index, total}: {index: number; total: number}) {
-  const ratio = total <= 1 ? 1 : (index + 1) / total;
-  const filled = Math.max(1, Math.min(4, Math.ceil(ratio * 4)));
-  return (
-    <span className="mp-effort-bars" aria-hidden="true">
-      {[1, 2, 3, 4].map(bar => (
-        <span key={bar} className={`mp-effort-bar${bar <= filled ? ' is-on' : ''}`} style={{height: `${3 + bar * 2}px`}}/>
-      ))}
-    </span>
-  );
-}
-
 /**
- * Stepped reasoning-effort slider popover inspired by Magpie's `renderEffortPicker` (`#effortRange`).
+ * Stepped reasoning-effort selector popover.
  * Always shows an explicit concrete effort level; hidden completely when `efforts` is empty.
  */
 export function EffortSliderPill({
@@ -88,7 +75,7 @@ export function EffortSliderPill({
   const current = efforts[currentIndex] ?? efforts[0]!;
   const maxIndex = Math.max(0, efforts.length - 1);
   const fillPct = maxIndex > 0 ? `${(100 * currentIndex) / maxIndex}%` : '100%';
-  const displayValue = current.label ?? formatEffortShort(current.value);
+  const triggerValue = formatEffortShort(current.value);
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -96,11 +83,10 @@ export function EffortSliderPill({
         className="mp-effort-trigger"
         disabled={disabled || !selectable.length}
         aria-label={label}
-        title={`${label}：${formatEffortLabel(current.value)}`}
+        title={`${label}：${current.label ?? formatEffortLabel(current.value)}`}
       >
-        <EffortBars index={currentIndex} total={efforts.length}/>
-        <span className="mp-effort-trigger-prefix">思考</span>
-        <strong className="mp-effort-trigger-val">{displayValue}</strong>
+        <span className="mp-effort-trigger-prefix">思考强度</span>
+        <strong className="mp-effort-trigger-val">{triggerValue}</strong>
         <ChevronDown size={13} aria-hidden="true"/>
       </Popover.Trigger>
       <Popover.Portal>

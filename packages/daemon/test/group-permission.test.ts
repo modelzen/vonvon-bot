@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as catalog from '../src/agent/catalog';
 import { codexTable } from '../src/agent/permission/codex';
-import { groupPermission } from '../src/config/execution';
+import { groupPermission, resolveExecution } from '../src/config/execution';
 import { log } from '../src/core/logger';
 import type { Project } from '../src/project/registry';
 
@@ -136,5 +136,21 @@ describe('group permission effects', () => {
       ? { ...catalog.BACKEND_CATALOG[0]!, id } : original(id));
     expect(groupPermission({ backend: 'synthetic-provider', mode: 'write', network: false }))
       .toEqual({ tier: 'write', effect: { mode: 'write', network: false } });
+  });
+
+  it.each(['antigravity-acp', 'dsh-acp'] as const)('reports truthful network: true for %s qa/write/full tiers without spurious legacy mode', backend => {
+    for (const mode of ['qa', 'write', 'full'] as const) {
+      for (const network of [false, true, undefined] as const) {
+        expect(groupPermission({ backend, mode, network })).toEqual({
+          tier: mode,
+          effect: { mode, network: true },
+        });
+      }
+    }
+    expect(resolveExecution({ bot: { defaults: { backend, permission: 'qa' } } })).toMatchObject({
+      backend,
+      permission: 'qa',
+      network: true,
+    });
   });
 });

@@ -71,15 +71,15 @@ it('switches title Provider and model atomically, limits picker to tool-less pro
   expect(changed).toHaveBeenCalledTimes(2);
 });
 
-it('enables Codex first, falls back to Claude or Antigravity, and ignores non-judge OpenCode catalogs', () => {
+it('enables Codex first, falls back to Claude or Antigravity, and ignores non-judge DSH catalogs', () => {
   const changed = vi.fn();
   const claudeCatalog = {...catalog, backend: claude};
   const agyCatalog = {...catalog, backend: 'antigravity-acp'};
-  const opencodeCatalog = {...catalog, backend: 'opencode-acp'};
+  const dshCatalog = {...catalog, backend: 'dsh-acp'};
   for (const [key, catalogs, expectedBackend] of [
     ['both', {[codex]: catalog, [claude]: claudeCatalog}, codex],
     ['claude', {[claude]: claudeCatalog}, claude],
-    ['antigravity', {[agyCatalog.backend]: agyCatalog, [opencodeCatalog.backend]: opencodeCatalog}, 'antigravity-acp'],
+    ['antigravity', {[agyCatalog.backend]: agyCatalog, [dshCatalog.backend]: dshCatalog}, 'antigravity-acp'],
   ] as const) {
     const ui = at(key, () => nodes(TitleFields({policy: {enabled: false}, catalogs, disabled: false, onChange: changed, onRetry: vi.fn()})));
     expect(ui.find(node => node.type === NativeModelPicker)).toBeUndefined();
@@ -87,8 +87,8 @@ it('enables Codex first, falls back to Claude or Antigravity, and ignores non-ju
     expect(changed).toHaveBeenLastCalledWith({enabled: true, backend: expectedBackend, model: 'default-model', effort: 'low'});
   }
   changed.mockClear();
-  const onlyOpenCode = at('opencode-only', () => nodes(TitleFields({policy: {enabled: false}, catalogs: {[opencodeCatalog.backend]: opencodeCatalog}, disabled: false, onChange: changed, onRetry: vi.fn()})));
-  onlyOpenCode.find(node => node.type === Toggle)!.props.onChange({target: {checked: true}});
+  const onlyDsh = at('dsh-only', () => nodes(TitleFields({policy: {enabled: false}, catalogs: {[dshCatalog.backend]: dshCatalog}, disabled: false, onChange: changed, onRetry: vi.fn()})));
+  onlyDsh.find(node => node.type === Toggle)!.props.onChange({target: {checked: true}});
   expect(changed).not.toHaveBeenCalled();
 });
 

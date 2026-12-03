@@ -1,11 +1,10 @@
 import { homedir } from 'node:os';
 import { log } from '../../core/logger';
-import { binChildEnv } from '../../platform/tool-path';
 import { JsonRpcError } from '../../provider/transport/jsonrpc';
 import { runSetupChild } from '../codex-appserver/managed-install';
 import type { ModelInfo, ReasoningEffort } from '../types';
 import { AcpClient, denyAllPermissionOutcome } from './client';
-import { fileFingerprint } from './locate';
+import { acpChildEnv, fileFingerprint } from './locate';
 import type { AcpAvailableModel, AcpConfigOption, AcpConfigOptionEntry, AcpProviderSpec, AcpSessionNewResult } from './types';
 
 const DISCOVERY_TIMEOUT_MS = 25_000;
@@ -16,7 +15,9 @@ export interface AcpCatalogState {
   configOptionIds: {
     model?: string;
     thoughtLevel?: string;
+    mode?: string;
   };
+  currentMode?: string;
   currentModelId?: string;
   supportedEfforts?: ReasoningEffort[];
   currentThoughtLevel?: ReasoningEffort;
@@ -177,6 +178,8 @@ export function extractAcpModels(
 ): AcpCatalogState {
   const modelOpt = findConfigOption(session.configOptions, 'model', ['model', 'models']);
   const thoughtOpt = findConfigOption(session.configOptions, 'thought_level', ['thought_level', 'reasoning_effort', 'effort', 'thinking']);
+  const modeOpt = findConfigOption(session.configOptions, 'mode', ['mode']);
+  const currentMode = modeOpt?.currentValue?.trim() || undefined;
 
   const flattenedEfforts = flattenConfigOptions(thoughtOpt?.options);
   const supportedEfforts = flattenedEfforts
@@ -247,7 +250,9 @@ export function extractAcpModels(
     configOptionIds: {
       ...(modelOpt?.id ? { model: modelOpt.id } : {}),
       ...(thoughtOpt?.id ? { thoughtLevel: thoughtOpt.id } : {}),
+      ...(modeOpt?.id ? { mode: modeOpt.id } : {}),
     },
+    ...(currentMode ? { currentMode } : {}),
     ...(activeModelId ? { currentModelId: activeModelId } : {}),
     supportedEfforts,
     ...(currentThoughtLevel ? { currentThoughtLevel } : {}),
@@ -279,7 +284,7 @@ export function sanitizeAcpError(error: unknown, stderr?: string): string {
   const raw = error instanceof Error ? error.message : String(error ?? '');
   const first = raw.split(/\r?\n/).map(s => s.trim()).find(Boolean) ?? '';
   const extra = stderr?.split(/\r?\n/).map(s => s.trim()).find(l => l && !first.includes(l));
-  const combined = first || extra || 'ACP 探测失败';
+  const combined = first || extra || 'Provider 探测失败';
   return combined.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 240);
 }
 
@@ -359,7 +364,7 @@ export async function discoverAcpModels(
       if (extracted.models.length > 0) {
         return extracted;
       }
-      // Some ACP servers (e.g. OpenCode 1.x) do not populate models in session/new; try native CLI list command if configured.
+      // Some servers do not populate models in session/new; try native CLI list command if configured.
       if (spec.cliListModelsArgs && spec.parseCliModels) {
         const cliModels = await probeCliModels(spec, bin, cwd);
         if (cliModels.length > 0) {
@@ -416,7 +421,7 @@ async function probeCliModels(spec: AcpProviderSpec, bin: string, cwd: string): 
   if (!spec.cliListModelsArgs || !spec.parseCliModels) return [];
   const raw = await runSetupChild(bin, [...spec.cliListModelsArgs], {
     cwd,
-    env: binChildEnv(bin),
+    env: acpChildEnv(bin),
     signal: new AbortController().signal,
     timeoutMs: 12_000,
   });

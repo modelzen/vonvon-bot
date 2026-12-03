@@ -6,14 +6,12 @@ export const providerNames: Record<SetupProvider, string> = {
   codex: 'Codex',
   claude: 'Claude',
   antigravity: 'Antigravity',
-  opencode: 'OpenCode',
   dsh: 'DeepSeek Harness',
 };
 export const providerVendors: Record<SetupProvider, string> = {
   codex: 'OpenAI',
   claude: 'Anthropic',
   antigravity: 'Google',
-  opencode: 'OpenCode',
   dsh: 'DeepSeek',
 };
 export const providerBackends: Record<SetupProvider, string> = Object.fromEntries(
@@ -22,6 +20,8 @@ export const providerBackends: Record<SetupProvider, string> = Object.fromEntrie
 export const providerIcons: Partial<Record<SetupProvider, string>> = {
   codex: './agent-icons/codex-light.png',
   claude: './agent-icons/claude-code.svg',
+  antigravity: './agent-icons/antigravity.svg',
+  dsh: './agent-icons/deepseek-harness.svg',
 };
 export const isAcpTool = (provider: SetupProvider): boolean =>
   BUILTIN_PROVIDERS.some(item => item.tool === provider && item.access === 'acp');

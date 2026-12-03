@@ -1,4 +1,9 @@
+import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { log } from '../../core/logger';
+import { antigravityTable, parseAntigravityNative } from '../permission/antigravity';
+import { dshTable, parseDshNative, type DshNative } from '../permission/dsh';
 import type {
   AgentBackend,
   AgentCapabilities,
@@ -18,10 +23,12 @@ import type {
 import { AcpClient, allowOncePermissionOutcome, denyAllPermissionOutcome } from './client';
 import { runAcpJudge } from './judge-process';
 import { acpVersionAsync, resolveAcpBinary, type AcpBinaryResolution } from './locate';
-import { acpCatalogCacheKey, discoverAcpModels, extractAcpModels, publicAcpError, sanitizeAcpError } from './models';
+import { acpCatalogCacheKey, AcpPublicError, discoverAcpModels, extractAcpModels, publicAcpError, sanitizeAcpError } from './models';
 import { AcpThread } from './thread';
 import type {
   AcpConfigOption,
+  AcpPermissionOutcome,
+  AcpPermissionRequestParams,
   AcpProviderSpec,
   AcpSessionListItem,
   AcpSessionNewResult,
@@ -32,16 +39,62 @@ interface ModelCacheEntry {
   key: string;
   refresh: boolean;
   models?: ModelInfo[];
-  configOptionIds?: { model?: string; thoughtLevel?: string };
+  configOptionIds?: { model?: string; thoughtLevel?: string; mode?: string };
   lastError?: string;
   authError?: string;
   flight?: Promise<ModelInfo[]>;
+}
+
+interface PreparedSessionLaunch {
+  args: string[];
+  env: Record<string, string>;
+  onPermissionRequest: (params: AcpPermissionRequestParams) => AcpPermissionOutcome | Promise<AcpPermissionOutcome>;
+  desiredMode?: string;
+  cleanup?: () => Promise<void>;
 }
 
 const modelCaches = new Map<string, ModelCacheEntry>();
 const loginCaches = new Map<string, { key: string; value: BackendLogin; observedAt: number }>();
 
 const LOGIN_CACHE_TTL_MS = 60_000;
+
+export interface DshCordisPatchEntry {
+  id: string;
+  name: string;
+  config?: Record<string, unknown>;
+  disabled?: boolean;
+}
+
+/** Build a valid Cordis top-level YAML/JSON list patch file for DeepSeek Harness (`--patch`). */
+export function buildDshPermissionPatchEntries(resolved: DshNative): DshCordisPatchEntry[] {
+  const approvalPolicy = resolved.sandbox === 'danger-full-access' ? 'never' : 'ask';
+  return [
+    {
+      id: 'sandbox-policy',
+      name: '@deepseek-ai/dsh-sandbox-policy',
+      config: { mode: resolved.sandbox },
+    },
+    {
+      id: 'approval',
+      name: '@deepseek-ai/dsh-user-approval',
+      config: { policy: approvalPolicy },
+    },
+    {
+      id: 'permission',
+      name: '@deepseek-ai/dsh-permission-presets',
+      disabled: true,
+    },
+    {
+      id: 'tool-web',
+      name: '@deepseek-ai/dsh-tool-web',
+      disabled: !resolved.webTools,
+    },
+  ];
+}
+
+export function buildDshPermissionPatch(resolved: DshNative): string {
+  return `${JSON.stringify(buildDshPermissionPatchEntries(resolved), null, 2)}\n`;
+}
 
 export interface AcpBackendDeps {
   resolveBinary?: () => AcpBinaryResolution;
@@ -246,15 +299,81 @@ export class AcpAgentBackend implements AgentBackend {
     }
   }
 
-  private launchArgs(): string[] {
-    return [...this.spec.acpArgs, ...(this.spec.fullAccessArgs ?? [])];
-  }
+  private async prepareSessionLaunch(
+    mode: PermissionMode | undefined,
+    native: Readonly<Record<string, unknown>> | undefined,
+    profileEnv?: Record<string, string>,
+  ): Promise<PreparedSessionLaunch> {
+    const strategy = this.spec.permissionStrategy;
+    if (strategy === 'antigravity-mode-sandbox') {
+      const resolved = parseAntigravityNative(native ?? antigravityTable.expand(mode ?? 'full'));
+      this.assertModeSupported(antigravityTable.effect(resolved).mode);
+      if (resolved.mode === 'bypass') {
+        return {
+          args: [...this.spec.acpArgs, ...(this.spec.fullAccessArgs ?? [])],
+          env: {
+            ...(this.spec.extraEnv ?? {}),
+            ...(this.spec.fullAccessEnv ?? {}),
+            ...(profileEnv ?? {}),
+          },
+          onPermissionRequest: allowOncePermissionOutcome,
+        };
+      }
+      return {
+        args: [...this.spec.acpArgs, ...(resolved.sandbox ? ['--sandbox'] : [])],
+        env: {
+          ...(this.spec.extraEnv ?? {}),
+          ...(profileEnv ?? {}),
+        },
+        onPermissionRequest: denyAllPermissionOutcome,
+        desiredMode: resolved.mode,
+      };
+    }
 
-  private sessionEnv(profileEnv?: Record<string, string>): Record<string, string> {
+    if (strategy === 'dsh-sandbox-patch') {
+      const resolved = parseDshNative(native ?? dshTable.expand(mode ?? 'full'));
+      this.assertModeSupported(dshTable.effect(resolved).mode);
+      const rawDir = await mkdtemp(join(tmpdir(), 'vonvon-dsh-perm-'));
+      if (process.platform !== 'win32') {
+        await chmod(rawDir, 0o700).catch(() => undefined);
+      }
+      const scratchDir = await realpath(rawDir).catch(() => rawDir);
+      let cleanupPromise: Promise<void> | undefined;
+      const cleanup = () => {
+        cleanupPromise ??= rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
+        return cleanupPromise;
+      };
+      try {
+        const patchPath = join(scratchDir, 'permission.patch.yml');
+        const patchYaml = buildDshPermissionPatch(resolved);
+        await writeFile(patchPath, patchYaml, { encoding: 'utf8', mode: 0o600 });
+        return {
+          args: [...this.spec.acpArgs, '--patch', patchPath],
+          env: {
+            ...(this.spec.extraEnv ?? {}),
+            ...(profileEnv ?? {}),
+            DSH_PERMISSION_MODE: resolved.sandbox,
+          },
+          onPermissionRequest: resolved.sandbox === 'danger-full-access'
+            ? allowOncePermissionOutcome
+            : denyAllPermissionOutcome,
+          cleanup,
+        };
+      } catch (error) {
+        await cleanup();
+        throw error;
+      }
+    }
+
+    this.assertModeSupported(mode);
     return {
-      ...(this.spec.extraEnv ?? {}),
-      ...(this.spec.fullAccessEnv ?? {}),
-      ...(profileEnv ?? {}),
+      args: [...this.spec.acpArgs, ...(this.spec.fullAccessArgs ?? [])],
+      env: {
+        ...(this.spec.extraEnv ?? {}),
+        ...(this.spec.fullAccessEnv ?? {}),
+        ...(profileEnv ?? {}),
+      },
+      onPermissionRequest: allowOncePermissionOutcome,
     };
   }
 
@@ -308,18 +427,21 @@ export class AcpAgentBackend implements AgentBackend {
   }
 
   async startThread(opts: StartThreadOptions): Promise<AgentThread> {
-    this.assertModeSupported(opts.mode);
     const bin = this.resolveBinary().executable;
     if (!bin) throw new Error(this.spec.installHint);
+    const launch = await this.prepareSessionLaunch(opts.mode, opts.native, opts.profile?.env);
 
     const client = new AcpClient({
       bin,
-      args: this.launchArgs(),
+      args: launch.args,
       cwd: opts.cwd,
       providerName: this.displayName,
-      env: this.sessionEnv(opts.profile?.env),
-      onPermissionRequest: allowOncePermissionOutcome,
+      env: launch.env,
+      onPermissionRequest: launch.onPermissionRequest,
     });
+    if (launch.cleanup) {
+      client.onExit(() => { void launch.cleanup?.(); });
+    }
     try {
       await client.connect();
       const session = await client.request<AcpSessionNewResult>('session/new', {
@@ -335,6 +457,7 @@ export class AcpAgentBackend implements AgentBackend {
         session.sessionId,
         extracted.configOptionIds,
         extracted.supportedEfforts,
+        launch.desiredMode,
         opts.model,
         opts.effort,
         (options, allowInitialDefault) => this.observeSessionModelEfforts(bin, options, allowInitialDefault),
@@ -349,27 +472,32 @@ export class AcpAgentBackend implements AgentBackend {
         currentEffort: applied.effort,
         pendingInstructions: opts.profile?.instructions,
         onConfigOptionsObserved: (options, allowInitialDefault) => this.observeSessionModelEfforts(bin, options, allowInitialDefault),
+        onCloseCleanup: launch.cleanup,
       });
     } catch (error) {
       await client.close(2_000).catch(() => undefined);
+      await launch.cleanup?.();
       log.fail('agent', error, { backend: this.id, phase: 'acp-startThread', diagnostic: sanitizeAcpError(error, client.recentStderr()) });
       throw new Error(publicAcpError(this.spec, error, client.recentStderr(), 'session'));
     }
   }
 
   async resumeThread(opts: ResumeThreadOptions): Promise<AgentThread> {
-    this.assertModeSupported(opts.mode);
     const bin = this.resolveBinary().executable;
     if (!bin) throw new Error(this.spec.installHint);
+    const launch = await this.prepareSessionLaunch(opts.mode, opts.native, opts.profile?.env);
 
     const client = new AcpClient({
       bin,
-      args: this.launchArgs(),
+      args: launch.args,
       cwd: opts.cwd,
       providerName: this.displayName,
-      env: this.sessionEnv(opts.profile?.env),
-      onPermissionRequest: allowOncePermissionOutcome,
+      env: launch.env,
+      onPermissionRequest: launch.onPermissionRequest,
     });
+    if (launch.cleanup) {
+      client.onExit(() => { void launch.cleanup?.(); });
+    }
     try {
       await client.connect();
       const caps = client.agentCapabilities;
@@ -402,6 +530,7 @@ export class AcpAgentBackend implements AgentBackend {
         opts.sessionId,
         initialConfigIds,
         initialSupportedEfforts,
+        launch.desiredMode,
         opts.model,
         opts.effort,
         (options, allowInitialDefault) => this.observeSessionModelEfforts(bin, options, allowInitialDefault),
@@ -415,9 +544,11 @@ export class AcpAgentBackend implements AgentBackend {
         currentModel: applied.model,
         currentEffort: applied.effort,
         onConfigOptionsObserved: (options, allowInitialDefault) => this.observeSessionModelEfforts(bin, options, allowInitialDefault),
+        onCloseCleanup: launch.cleanup,
       });
     } catch (error) {
       await client.close(2_000).catch(() => undefined);
+      await launch.cleanup?.();
       log.fail('agent', error, { backend: this.id, phase: 'acp-resumeThread', diagnostic: sanitizeAcpError(error, client.recentStderr()) });
       throw new Error(publicAcpError(this.spec, error, client.recentStderr(), 'session'));
     }
@@ -426,21 +557,54 @@ export class AcpAgentBackend implements AgentBackend {
   private async applyInitialConfig(
     client: AcpClient,
     sessionId: string,
-    configOptionIds: { model?: string; thoughtLevel?: string },
+    configOptionIds: { model?: string; thoughtLevel?: string; mode?: string },
     initialSupportedEfforts: string[] | undefined,
+    desiredMode?: string,
     model?: string,
     effort?: string,
     onConfigOptionsObserved?: (options: AcpConfigOption[], allowInitialDefault?: boolean) => void,
   ): Promise<{
     model?: string;
     effort?: string;
-    configOptionIds: { model?: string; thoughtLevel?: string };
+    configOptionIds: { model?: string; thoughtLevel?: string; mode?: string };
     supportedEfforts?: string[];
   }> {
     let appliedModel: string | undefined;
     let appliedEffort: string | undefined;
     let effectiveConfigIds = { ...configOptionIds };
     let supportedEfforts = initialSupportedEfforts ? [...initialSupportedEfforts] : undefined;
+
+    if (desiredMode) {
+      try {
+        if (effectiveConfigIds.mode) {
+          const reply = await client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {
+            sessionId,
+            configId: effectiveConfigIds.mode,
+            value: desiredMode,
+          }, 10_000);
+          const refreshed = reply?.configOptions?.length
+            ? extractAcpModels({ configOptions: reply.configOptions }, this.spec.vendor)
+            : undefined;
+          if (refreshed?.currentMode !== desiredMode) {
+            throw new Error(`mode mismatch: expected ${desiredMode}, got ${refreshed?.currentMode ?? 'unset'}`);
+          }
+          effectiveConfigIds = {
+            ...(refreshed.configOptionIds.model ?? effectiveConfigIds.model ? { model: refreshed.configOptionIds.model ?? effectiveConfigIds.model } : {}),
+            ...(refreshed.configOptionIds.thoughtLevel ?? effectiveConfigIds.thoughtLevel ? { thoughtLevel: refreshed.configOptionIds.thoughtLevel ?? effectiveConfigIds.thoughtLevel } : {}),
+            ...(refreshed.configOptionIds.mode ?? effectiveConfigIds.mode ? { mode: refreshed.configOptionIds.mode ?? effectiveConfigIds.mode } : {}),
+          };
+          if (refreshed.supportedEfforts?.length) supportedEfforts = refreshed.supportedEfforts;
+        } else {
+          await client.request('session/set_mode', {
+            sessionId,
+            modeId: desiredMode,
+          }, 10_000);
+        }
+      } catch (err) {
+        throw new AcpPublicError(`${this.displayName} 无法应用权限模式「${desiredMode}」，已拒绝启动会话。`, { cause: err });
+      }
+    }
+
     if (model) {
       if (effectiveConfigIds.model) {
         const reply = await client.request<AcpSetConfigOptionResult | undefined>('session/set_config_option', {
@@ -453,6 +617,7 @@ export class AcpAgentBackend implements AgentBackend {
           effectiveConfigIds = {
             ...(refreshed.configOptionIds.model ?? effectiveConfigIds.model ? { model: refreshed.configOptionIds.model ?? effectiveConfigIds.model } : {}),
             ...(refreshed.configOptionIds.thoughtLevel ? { thoughtLevel: refreshed.configOptionIds.thoughtLevel } : {}),
+            ...(refreshed.configOptionIds.mode ?? effectiveConfigIds.mode ? { mode: refreshed.configOptionIds.mode ?? effectiveConfigIds.mode } : {}),
           };
           supportedEfforts = refreshed.supportedEfforts;
           onConfigOptionsObserved?.(reply.configOptions, true);
@@ -478,6 +643,7 @@ export class AcpAgentBackend implements AgentBackend {
           effectiveConfigIds = {
             ...(refreshed.configOptionIds.model ?? effectiveConfigIds.model ? { model: refreshed.configOptionIds.model ?? effectiveConfigIds.model } : {}),
             ...(refreshed.configOptionIds.thoughtLevel ? { thoughtLevel: refreshed.configOptionIds.thoughtLevel } : {}),
+            ...(refreshed.configOptionIds.mode ?? effectiveConfigIds.mode ? { mode: refreshed.configOptionIds.mode ?? effectiveConfigIds.mode } : {}),
           };
           supportedEfforts = refreshed.supportedEfforts;
           onConfigOptionsObserved?.(reply.configOptions, false);

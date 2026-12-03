@@ -116,11 +116,12 @@ async function flush() {
 }
 
 const botId = agentIdSchema.parse('cli_acp_test');
-const tools: DesktopSnapshot['tools'] = [
-  {tool: 'codex', installation: 'installed', authentication: 'signedIn', version: '1.0'},
-  {tool: 'antigravity', installation: 'installed', authentication: 'signedIn', version: '1.0'},
-  {tool: 'opencode', installation: 'installed', authentication: 'signedIn', version: '1.0'},
+const makeTools = (modeOverride?: Partial<Record<'antigravity' | 'dsh', ('qa' | 'write' | 'full')[]>>): DesktopSnapshot['tools'] => [
+  {tool: 'codex', backendId: 'codex-appserver', supportedModes: ['qa', 'write', 'full'], installation: 'installed', authentication: 'signedIn', version: '1.0'},
+  {tool: 'antigravity', backendId: 'antigravity-acp', supportedModes: modeOverride?.antigravity ?? ['qa', 'write', 'full'], installation: 'installed', authentication: 'signedIn', version: '1.0'},
+  {tool: 'dsh', backendId: 'dsh-acp', supportedModes: modeOverride?.dsh ?? ['qa', 'write', 'full'], installation: 'installed', authentication: 'signedIn', version: '1.0'},
 ];
+let tools: DesktopSnapshot['tools'] = makeTools();
 const catalogs: Record<string, ModelCatalog> = {
   'codex-appserver': {
     backend: 'codex-appserver',
@@ -138,13 +139,13 @@ const catalogs: Record<string, ModelCatalog> = {
     titleEfforts: ['low', 'high'],
     models: [{id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', description: '', isDefault: true, hidden: false, supportedEfforts: ['low', 'high'], defaultEffort: 'high'}],
   },
-  'opencode-acp': {
-    backend: 'opencode-acp',
+  'dsh-acp': {
+    backend: 'dsh-acp',
     state: 'ready',
     source: 'backend-provided',
     observedAt: 1,
     titleEfforts: [],
-    models: [{id: 'deepseek/deepseek-chat', displayName: 'DeepSeek Chat', description: '', isDefault: true, hidden: false, supportedEfforts: [], defaultEffort: ''}],
+    models: [{id: '["deepseek-official","deepseek-v4-flash"]', displayName: 'DeepSeek V4 Flash', description: '', isDefault: true, hidden: false, supportedEfforts: ['off', 'low', 'high'], defaultEffort: 'high'}],
   },
 };
 
@@ -195,15 +196,16 @@ beforeEach(() => {
   harness.slots = {};
   harness.pending = [];
   vi.clearAllMocks();
+  tools = makeTools();
   harness.client.environment.mockResolvedValue({
     kind: 'backends',
     entries: [
       {id: 'codex-appserver', displayName: 'Codex'},
       {id: 'antigravity-acp', displayName: 'Antigravity'},
-      {id: 'opencode-acp', displayName: 'OpenCode'},
+      {id: 'dsh-acp', displayName: 'DeepSeek Harness'},
     ],
   });
-  harness.client.snapshot.mockResolvedValue({tools});
+  harness.client.snapshot.mockImplementation(async () => ({tools}));
   harness.client.settings.mockImplementation(async (request: SettingsRequest): Promise<SettingsReply> => {
     if (request.type === 'save') {
       const stored = {...(request.edit.patch as Record<string, unknown>)};
@@ -231,7 +233,36 @@ beforeEach(() => {
   });
 });
 
-it('requires explicit full-access confirmation when switching a restricted group to an ACP provider, and sends confirmFullAccess atomically', async () => {
+it('does not require confirmFullAccess when switching a restricted group to multi-tier Antigravity or DeepSeek Harness', async () => {
+  const view = makeView('qa');
+  const {render, refresh} = mountModelEditor(view);
+  render();
+  await flush();
+  let ui = render();
+
+  ui.providerSelect.props.onChange('antigravity-acp');
+  ui = render();
+  await flush();
+  ui = render();
+  expect(ui.confirmBox).toBeUndefined();
+  expect(textContent(ui.fieldNodes)).toContain('换 Provider 后，权限仍是「只读」');
+
+  ui.providerSelect.props.onChange('dsh-acp');
+  ui = render();
+  await flush();
+  ui = render();
+  expect(ui.confirmBox).toBeUndefined();
+  await ui.saveBtn!.props.onClick();
+  await flush();
+  expect(harness.client.settings).toHaveBeenCalledTimes(1);
+  const saveCall = harness.client.settings.mock.calls[0]![0];
+  expect(saveCall.edit.patch).toMatchObject({backend: 'dsh-acp'});
+  expect(saveCall.edit.patch).not.toHaveProperty('confirmFullAccess');
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+it('requires explicit full-access confirmation when switching a restricted group to a full-only provider, and sends confirmFullAccess atomically', async () => {
+  tools = makeTools({antigravity: ['full'], dsh: ['full']});
   const view = makeView('qa');
   const {render, refresh} = mountModelEditor(view);
   render();
@@ -239,7 +270,7 @@ it('requires explicit full-access confirmation when switching a restricted group
   let ui = render();
   expect(ui.confirmBox).toBeUndefined();
 
-  // Switch restricted qa group to Antigravity ACP.
+  // Switch restricted qa group to a full-only provider.
   ui.providerSelect.props.onChange('antigravity-acp');
   ui = render();
   await flush();
@@ -275,7 +306,8 @@ it('requires explicit full-access confirmation when switching a restricted group
   expect(refresh).toHaveBeenCalledOnce();
 });
 
-it('resets the full-access confirmation when switching providers or discarding changes', async () => {
+it('resets the full-access confirmation when switching full-only providers or discarding changes', async () => {
+  tools = makeTools({antigravity: ['full'], dsh: ['full']});
   const view = makeView('write');
   const {render} = mountModelEditor(view);
   render();
@@ -288,8 +320,8 @@ it('resets the full-access confirmation when switching providers or discarding c
   ui = render();
   expect(ui.confirmBox!.props.checked).toBe(true);
 
-  // Switching to another ACP provider clears confirmation so the user must reconfirm explicitly.
-  ui.providerSelect.props.onChange('opencode-acp');
+  // Switching to another full-only provider clears confirmation so the user must reconfirm explicitly.
+  ui.providerSelect.props.onChange('dsh-acp');
   ui = render();
   expect(ui.confirmBox!.props.checked).toBe(false);
 
@@ -308,7 +340,8 @@ it('resets the full-access confirmation when switching providers or discarding c
 it.each([
   {label: 'already-full group', perm: 'full' as const, dm: false},
   {label: 'DM chat', perm: 'qa' as const, dm: true},
-])('does not require or send confirmFullAccess for $label switching to ACP', async ({perm, dm}) => {
+])('does not require or send confirmFullAccess for $label switching to a full-only provider', async ({perm, dm}) => {
+  tools = makeTools({antigravity: ['full']});
   const view = makeView(perm);
   const {render} = mountModelEditor(view, dm);
   render();

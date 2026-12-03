@@ -133,12 +133,13 @@ export interface AcpThreadOptions {
   spec: AcpProviderSpec;
   client: AcpClient;
   sessionId: string;
-  configOptionIds: { model?: string; thoughtLevel?: string };
+  configOptionIds: { model?: string; thoughtLevel?: string; mode?: string };
   supportedEfforts?: ReasoningEffort[];
   currentModel?: string;
   currentEffort?: ReasoningEffort;
   pendingInstructions?: string;
   onConfigOptionsObserved?: (options: AcpConfigOption[], allowInitialDefault?: boolean) => void;
+  onCloseCleanup?: () => Promise<void>;
 }
 
 export class AcpThread implements AgentThread {
@@ -147,12 +148,13 @@ export class AcpThread implements AgentThread {
 
   private readonly spec: AcpProviderSpec;
   private readonly client: AcpClient;
-  private configOptionIds: { model?: string; thoughtLevel?: string };
+  private configOptionIds: { model?: string; thoughtLevel?: string; mode?: string };
   private supportedEfforts: ReasoningEffort[] | undefined;
   private currentModel: string | undefined;
   private currentEffort: ReasoningEffort | undefined;
   private pendingInstructions: string | undefined;
   private readonly onConfigOptionsObserved?: (options: AcpConfigOption[], allowInitialDefault?: boolean) => void;
+  private readonly onCloseCleanup?: () => Promise<void>;
   private closed = false;
   private closing: Promise<void> | undefined;
 
@@ -166,6 +168,7 @@ export class AcpThread implements AgentThread {
     this.currentEffort = opts.currentEffort;
     this.pendingInstructions = opts.pendingInstructions;
     this.onConfigOptionsObserved = opts.onConfigOptionsObserved;
+    this.onCloseCleanup = opts.onCloseCleanup;
   }
 
   isAlive(): boolean {
@@ -330,6 +333,7 @@ export class AcpThread implements AgentThread {
     this.configOptionIds = {
       ...(extracted.configOptionIds.model ?? this.configOptionIds.model ? { model: extracted.configOptionIds.model ?? this.configOptionIds.model } : {}),
       ...(extracted.configOptionIds.thoughtLevel ? { thoughtLevel: extracted.configOptionIds.thoughtLevel } : {}),
+      ...(extracted.configOptionIds.mode ?? this.configOptionIds.mode ? { mode: extracted.configOptionIds.mode ?? this.configOptionIds.mode } : {}),
     };
     this.supportedEfforts = extracted.supportedEfforts;
     this.currentEffort = extracted.currentThoughtLevel;
@@ -407,9 +411,13 @@ export class AcpThread implements AgentThread {
   }
 
   private async closeInternal(): Promise<void> {
-    if (!this.client.exited && this.client.agentCapabilities.sessionCapabilities?.close) {
-      await this.client.request('session/close', { sessionId: this.sessionId }, 3_000).catch(() => undefined);
+    try {
+      if (!this.client.exited && this.client.agentCapabilities.sessionCapabilities?.close) {
+        await this.client.request('session/close', { sessionId: this.sessionId }, 3_000).catch(() => undefined);
+      }
+      await this.client.close();
+    } finally {
+      await this.onCloseCleanup?.().catch(() => undefined);
     }
-    await this.client.close();
   }
 }
