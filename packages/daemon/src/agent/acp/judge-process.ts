@@ -80,12 +80,11 @@ function stateFor(id: string): ProviderJudgeState {
   return state;
 }
 
-function quoteShellArg(arg: string): string {
-  if (process.platform === 'win32') {
-    return `"${arg.replace(/"/g, '\\"')}"`;
-  }
-  return `'${arg.replace(/'/g, "'\\''")}'`;
-}
+// Both commands use only shell builtins and fixed text. Keep paths and runtime input out of the hook.
+const denyResponse = '{"decision":"deny","reason":"Tools are disabled in judge mode."}';
+export const ANTIGRAVITY_JUDGE_DENY_COMMAND = process.platform === 'win32'
+  ? `echo ${denyResponse}`
+  : `printf '%s\\n' '${denyResponse}'`;
 
 async function createIsolatedScratchDir(): Promise<string> {
   const rawDir = await mkdtemp(join(tmpdir(), 'vonvon-acp-judge-'));
@@ -113,12 +112,6 @@ async function prepareToollessLaunch(
     if (policy === 'antigravity-pre-tool-deny-hook') {
       const agentsDir = join(scratchDir, '.agents');
       await mkdir(agentsDir, { recursive: true, mode: 0o700 });
-      const denyScriptPath = join(agentsDir, 'deny-tool.mjs');
-      await writeFile(
-        denyScriptPath,
-        'process.stdout.write(\'{"decision":"deny","reason":"Tools are disabled in judge mode."}\\n\');\n',
-        { encoding: 'utf8', mode: 0o700 },
-      );
       const hooksConfig = {
         hooks: {
           PreToolUse: [
@@ -127,7 +120,7 @@ async function prepareToollessLaunch(
               hooks: [
                 {
                   type: 'command',
-                  command: `${quoteShellArg(process.execPath)} ${quoteShellArg(denyScriptPath)}`,
+                  command: ANTIGRAVITY_JUDGE_DENY_COMMAND,
                 },
               ],
             },

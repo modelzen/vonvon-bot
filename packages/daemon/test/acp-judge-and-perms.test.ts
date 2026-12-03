@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { exec } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -24,7 +24,7 @@ import { snapshotDefaultJudge } from '../src/project/initial-settings';
 import { freezeGroupJudgeReferences } from '../src/project/judge-snapshots';
 import { addProject, getProjectByName } from '../src/project/registry';
 
-const execFileAsync = promisify(execFile);
+const execAsync = promisify(exec);
 
 vi.mock('../src/config/paths', async () => {
   const { mkdtempSync } = await import('node:fs');
@@ -319,11 +319,8 @@ describe('ACP provider-side verifiable tool-less Judge & Title isolation', () =>
     };
     expect(hooksJson.hooks.PreToolUse[0]?.matcher).toBe('*');
     const hookCommand = hooksJson.hooks.PreToolUse[0]?.hooks[0]?.command ?? '';
-    expect(hookCommand).toContain('deny-tool.mjs');
-
-    // Execute the generated PreToolUse deny script right now (while slot is open) and verify JSON deny output
-    const denyScript = join(isolatedCwd, '.agents', 'deny-tool.mjs');
-    const { stdout: hookStdout } = await execFileAsync(process.execPath, [denyScript]);
+    // Run the configured shell command itself, from outside the scratch directory.
+    const { stdout: hookStdout } = await execAsync(hookCommand, { cwd: userRepoDir });
     expect(JSON.parse(hookStdout.trim())).toEqual({
       decision: 'deny',
       reason: 'Tools are disabled in judge mode.',
