@@ -1,6 +1,13 @@
+import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { quoteCmdArg, windowsCommandLine } from '../../src/provider/process/windows-command-line';
+import { ANTIGRAVITY_JUDGE_DENY_COMMAND } from '../../src/agent/acp/judge-process';
+
+it.runIf(process.platform === 'win32')('executes the Antigravity Judge deny hook through cmd.exe', () => {
+  const stdout = execSync(ANTIGRAVITY_JUDGE_DENY_COMMAND, { encoding: 'utf8' });
+  expect(JSON.parse(stdout)).toEqual({ decision: 'deny', reason: 'Tools are disabled in judge mode.' });
+});
 
 const escape = createRequire(import.meta.url)('cross-spawn/lib/util/escape') as {
   command(arg: string): string; argument(arg: string, doubleEscape: boolean): string;
