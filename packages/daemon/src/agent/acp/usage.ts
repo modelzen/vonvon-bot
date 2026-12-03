@@ -32,7 +32,7 @@ const KNOWN_GROUPS: ReadonlyArray<{ pattern: RegExp; key: string; displayName: s
 ];
 
 const STRICT_PERCENT_RE = /^(\d{1,3}(?:\.\d+)?)\s*%$/;
-const STRICT_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const STRICT_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 
 function matchKnownGroup(raw: string): { key: string; displayName: string } | null {
   const trimmed = raw.trim();
@@ -63,9 +63,27 @@ function parsePercent(raw: string, isRemaining: boolean): number | null {
 }
 
 function parseResetAt(raw: string | undefined): { ok: true; value?: number } | { ok: false } {
-  if (!raw?.trim()) return { ok: true };
+  if (raw === undefined) return { ok: true };
   const trimmed = raw.trim();
-  if (!STRICT_ISO_RE.test(trimmed)) return { ok: false };
+  if (!trimmed) return { ok: false };
+  const match = STRICT_ISO_RE.exec(trimmed);
+  if (!match) return { ok: false };
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const tzHour = match[7] !== undefined ? Number(match[7]) : 0;
+  const tzMinute = match[8] !== undefined ? Number(match[8]) : 0;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 || tzHour > 23 || tzMinute > 59) {
+    return { ok: false };
+  }
+  // Reject JS calendar rollovers such as 2026-02-30 becoming 2026-03-02.
+  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) {
+    return { ok: false };
+  }
   const ms = Date.parse(trimmed);
   if (!Number.isFinite(ms)) return { ok: false };
   if (ms <= MIN_VALID_RESET_MS) return { ok: true };
@@ -81,9 +99,8 @@ function parseResetAt(raw: string | undefined): { ok: true; value?: number } | {
 export function parseAntigravityUsageOutput(output: string, fetchedAt = Date.now()): AccountUsageBundle {
   const groups = new Map<string, { name: string; primary?: RateWindow; secondary?: RateWindow }>();
   for (const rawLine of output.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || !line.includes('\t')) continue;
-    const cols = line.split('\t').map(col => col.trim());
+    if (!rawLine.trim() || !rawLine.includes('\t')) continue;
+    const cols = rawLine.split('\t').map(col => col.trim());
     if (cols.length < 3 || cols.length > 4) continue;
     const [groupRaw, metricRaw, percentRaw, resetRaw] = cols;
     if (!groupRaw || !metricRaw || !percentRaw) continue;
@@ -103,8 +120,10 @@ export function parseAntigravityUsageOutput(output: string, fetchedAt = Date.now
     const bucket = groups.get(knownGroup.key) ?? { name: knownGroup.displayName };
     if (classified.slot === 'primary') {
       if (!bucket.primary) bucket.primary = window;
-    } else if (!bucket.secondary) {
-      bucket.secondary = window;
+      else if (!bucket.secondary) bucket.secondary = window;
+    } else {
+      if (!bucket.secondary) bucket.secondary = window;
+      else if (!bucket.primary) bucket.primary = window;
     }
     groups.set(knownGroup.key, bucket);
   }

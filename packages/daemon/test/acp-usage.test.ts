@@ -57,6 +57,22 @@ describe('Antigravity usage adapter', () => {
     expect(bundle.usage.extras).toEqual([]);
   });
 
+  it('rejects impossible calendar dates, trailing-tab extra columns, and preserves both five-hour and daily limits in the same group', () => {
+    const sample = [
+      'Gemini Models\tWeekly Limit Remaining\t65%\t2026-02-30T00:00:00Z',
+      'Gemini Models\tWeekly Limit Remaining\t60%\t2026-12-08T05:59:14Z\t\t',
+      'Gemini Models\tFive Hour Limit Remaining\t80%\t2026-12-03T11:28:20Z',
+      'Gemini Models\tDaily Limit Remaining\t70%\t2026-12-04T00:00:00Z',
+    ].join('\n');
+
+    const bundle = parseAntigravityUsageOutput(sample, 1_700_000_000_000);
+    expect(bundle.usage.main).toEqual({
+      name: 'Gemini 模型',
+      primary: { usedPercent: 20, windowSeconds: 18000, resetAt: Math.round(Date.parse('2026-12-03T11:28:20Z') / 1000) },
+      secondary: { usedPercent: 30, windowSeconds: 86400, resetAt: Math.round(Date.parse('2026-12-04T00:00:00Z') / 1000) },
+    });
+  });
+
   it('caches fresh reads, falls back to stale cache on transient errors, and classifies auth errors safely', async () => {
     const sample = 'Gemini Models\tFive Hour Limit Remaining\t80%\t2026-12-03T11:28:20Z\n';
     let clock = 10_000;
