@@ -1,57 +1,53 @@
 # vonvon-bot 协作与开发规则
 
-owner 2026-12-02 定。本文是本仓库现行的协作、开发、验收、CI 与发布规则，完全取代此前基于 Claude Code、JP-VPS、Paseo 及 GitHub `#322` / `#422` / `#436` 队列的旧流程。不得把过去某次验收或发布授权当作新改动的授权。
+owner 2026-12-03 修订（在 2026-12-02 规则基础上升级为「Antigravity 单入口 + 本地 Codex CLI 零传话直调 + 极简 Linear 台账」模式）。本文是本仓库现行的协作、开发、验收、CI 与发布规则，完全取代此前基于人工跨窗口传话、双向轮询接力、Claude Code、JP-VPS、Paseo 及 GitHub `#322` / `#422` / `#436` 队列的旧流程。不得把过去某次验收或发布授权当作新改动的授权。
 
 ---
 
-## 1. 协作分工（Antigravity × Codex × Linear）
+## 1. 协作分工（Antigravity 主控 × 本地 Codex CLI × 极简 Linear）
 
-本项目统一通过 Linear 工作区 `ClayZhang`（Team `CLA`）下的 **`Vonvon Bot`** Project（`P-CLA-1`）进行需求规划、任务拆解、进度交接与版本台账管理，不再使用 `codex-worker` 子代理、Claude Code 或远程 VPS。
+日常需求、架构设计、编码、跨模型独立审查、真机桌面验收与合入均以 **Antigravity 作为 owner 的单一交互入口**：由 Antigravity 直接调用本机 Codex CLI 完成独立审查与桌面 Computer Use 验收并自动闭环修复，不再需要 owner 在 Antigravity 与 Codex App 之间人工传话或开启双边轮询。Linear 工作区 `ClayZhang`（Team `CLA`）下的 **`Vonvon Bot`** Project（`P-CLA-1`）仅作为面向人类可读的极简需求与版本台账，不再使用 `codex-worker` 子代理、Claude Code 或远程 VPS。
 
 | 参与方 | 使用模型 | 核心职责 |
 | --- | --- | --- |
-| **Antigravity** | Neon / Carbon | 前期产品讨论、技术讨论与方案设计、Linear 拆单与文档沉淀、功能代码与单元测试开发、修打回项、版本升级筹备（汇总变更、起草 Release Notes、准备 `dev → main` 集成 PR）。 |
-| **Codex（本机 Mac）** | sol / astra | 独立 Code Review（跨模型审查）、自动化测试与端到端回归、涉及桌面外壳/托盘/菜单/系统弹窗等需要 Computer Use 的真机验收、正式三平台构建/签名/公证/上传/切 `stable` 与官网发布。 |
-| **Owner** | — | 需求与产品决策、换棒触发两边领单、本地验收、决定何时将 `dev` 提升至 `main`、在 Codex App 亲口确认发布 `stable`。 |
+| **Antigravity（主控开发）** | Neon / Carbon | 前期产品/技术讨论与方案设计、维护极简 Linear 台账与设计文档、功能代码与单元测试开发、调用本机 Codex CLI 发起独立审查与真机验收、按打回项自修闭环直至 `PASS`、按需打包本地预览版供 owner 体验、CI 与合入 `dev`、版本筹备（汇总变更、起草 Release Notes、准备 `dev → main` 集成 PR）。 |
+| **Codex CLI（本机 Mac 独立评审与 CUA 验收）** | sol / astra（只读沙箱） | 由 Antigravity 按精确 Commit SHA 通过只读隔离 worktree 与无记忆会话直接调用，承担跨模型独立 Code Review、自动化复核，以及涉及桌面外壳/托盘/菜单/系统弹窗/外部桌面应用的真实 macOS Computer Use 验收。**正式三平台构建/签名/公证/上传/切 `stable` 与官网发布仍由 owner 在 Codex App 会话中按第 4 节执行与亲口确认。** |
+| **Owner** | — | 需求与产品决策、在 Antigravity 中完成本地体验确认（默认“先体验，再合入 `dev`”）、决定何时将 `dev` 提升至 `main`、在 Codex App 会话中亲口确认发布 `stable`。 |
 
-### 代码主权与交接原则
+### 代码主权与本地 Codex CLI 直调规范
 
-- **单一写入方**：每个功能/修复分支原则上由 **Antigravity 单方开发和 push**；Codex 在**独立的只读验收 worktree** 中按准确 `Commit SHA` 检出代码做独立审查、自动化测试与验收，发现问题时在 Linear Issue 评论中打回给 Antigravity 修改。
-- **例外**：仅当 owner 明确指定由 Codex 直接修复（例如本机本地验收即时修改或紧急热修）时，才由 Codex 从 `origin/dev`（紧急修复时从 `origin/main`）开独立 `codex/<主题>` 分支提交 PR，不向 Antigravity 正在开发中的分支直接 push。
-- **触发机制**：Linear MCP 为按需拉取模式，不会自动唤醒另一侧代理；由 owner 按需在 Antigravity 或 Codex 中发指令领单接力。
+- **单一写入方**：每个功能/修复分支原则上由 **Antigravity 单方开发和 push**；Antigravity 调用本机 Codex CLI 做独立审查与验收时，不交出开发 worktree 写权限，必须走只读隔离流程：
+  1. 固定精确 **40 位 Head SHA**（已完成本地自测并提交）；
+  2. 用 `T=$(mktemp -d)` 创建临时目录，通过 `git worktree add --detach "$T/review" <完整Head-SHA>` 检出只读验收副本，严禁让 Codex 在开发 worktree 中混读未提交改动；
+  3. 调用本机 Codex CLI（`codex`，若 `PATH` 未配置可使用 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`）执行非交互式独立审查或真机验收：
+     ```bash
+     codex exec -C "$T/review" -s read-only --ephemeral -o "$OUT" "<审查与验收任务书>"
+     ```
+     - 默认使用 `-s read-only` 与 `--ephemeral`（无历史上下文污染，且只读隔离）；需要显式指定独立评审模型时附加 `-m <评审模型>`。**严禁**对临时验收目录使用 `--dangerously-bypass-approvals-and-sandbox` 或 `--trust`（避免持久化临时目录信任并放开沙箱外命令）。
+     - 任务书须写明：**精确 40 位 Head SHA**、变更范围（如 `origin/dev...<Head-SHA>`）、验收清单（明确是否需要桌面 CUA）及结构化输出格式（`VERDICT: PASS | FAIL | BLOCKED`、`Verified SHA`、阻塞项/建议项与脱敏证据）。
+  4. **零传话自修闭环**：若返回 `FAIL`，Antigravity 直接读取 `$OUT` 中的阻塞项，在开发 worktree 中修复、自测并提交新 SHA，清理旧隔离 worktree 后对新 SHA 再次调用 Codex CLI 复审，直到给出明确 `VERDICT: PASS` 且 `Verified SHA` 与当前 Head SHA 一致。若遇产品/架构分歧、连续阻塞或本机锁屏/权限弹窗（`BLOCKED`），立即停下向 owner 汇报决策，不盲目死循环。
+  5. **用完即清**：每轮验收结束后立即执行 `git worktree remove --force "$T/review"`，并按第 5 节文件删除硬规矩执行 `rm -rf -- "${T:?}"`。
+- **验收通道分工**：
+  - 纯网页端 / WebUI / 浏览器交互优先由 Antigravity 用自动化测试或 `ego-browser` skill 完成，不占用 macOS 桌面 Computer Use。
+  - 桌面外壳（窗口、托盘、菜单、daemon 启停、系统弹窗）或跨桌面应用真实视觉/操作验收，由 Antigravity 准备被测构建后，交由本机 Codex CLI 的桌面 Computer Use 严格串行验收。
+  - Antigravity 的本地自测不能替代 Codex CLI 跨模型独立审查（除非满足第 2 节第 5 条的 owner 本地验收直通规则）。
+- **Codex 直接改代码的例外**：仅当 owner 明确指定由 Codex 直接修复（例如本机本地验收即时修改或紧急热修）时，才由 Codex 从 `origin/dev`（紧急修复时从 `origin/main`）开独立 `codex/<主题>` 分支提交 PR，不向 Antigravity 正在开发中的分支直接 push。
 
-### Linear 状态机与标签约定（Team `CLA` / Project `P-CLA-1`）
+### 极简 Linear 台账约定（Team `CLA` / Project `P-CLA-1`）
 
-- **状态流转**：
-  1. `Backlog`：产品讨论、技术设计与拆单阶段（设计定稿写入 Linear Project Document）。
-  2. `Todo` + `antigravity`：需求、范围与验收清单已明确，等待开发。
-  3. `In Progress` + `antigravity`：Antigravity 在独立分支与隔离 worktree 中开发与自测。
-  4. `In Review` + `codex-qa`：Antigravity 开发自测完成、开 PR（目标 `dev`），并在 Linear Issue 贴交接评论移交 Codex。
-  5. 验收出口：
-     - **打回**：Codex 贴出复现步骤、日志与截图附件，移除 `codex-qa`，添加 `changes-requested` 与 `antigravity`，状态改回 `In Progress`。
-     - **通过**：Codex 贴出验收通过的准确 Commit SHA 与证据；通过 CI（`frozen` + `CI gate`）并合入 `dev` 后置 `Done`。需要 owner 决策、扫码或最终拍板时加 `needs-owner`。
-- **标准标签**：
-  - `antigravity`：当前由 Antigravity 处理（设计/开发/修复）。
-  - `codex-qa`：当前待 Codex 处理（独立审查/自动化测试/验收）。
-  - `changes-requested`：Codex 审查或验收打回，待 Antigravity 修复。
-  - `needs-owner`：需 owner 决策、扫码、本地验收或授权。
-  - `cua`：涉及桌面外壳、托盘、菜单、系统弹窗等，必须由 Codex Computer Use **严格串行**验收。
-  - `webui`：纯网页端或 daemon/protocol，可用自动化测试或浏览器验收，不占用 Computer Use。
+- **定位**：Linear 仅作为面向人类可读的需求池、设计沉淀、版本 Milestone 与发布台账，由 Antigravity 顺手维护；不再作为 Antigravity 与 Codex 之间的跨窗口传话板或定时轮询队列。
+- **精简状态流转**：
+  1. `Backlog`：需求池、产品讨论、技术设计与拆单（设计定稿写入 Linear Project Document）。
+  2. `In Progress`：Antigravity 正在独立分支开发、自测与 Codex CLI 内部闭环审查验收中。
+  3. `In Review`（可选，配合 `needs-owner`）：已完成 Codex CLI `PASS` 与必要本地预览，等待 owner 体验确认后合入 `dev`。
+  4. `Done`：已通过 `CI gate` 并按精确 Head SHA 合入 `dev`（记录 PR 链接与最终 SHA）。
+- **精简标签**：
+  - `needs-owner`：需 owner 体验确认、产品决策、扫码或授权。
+  - `cua`：涉及桌面外壳、托盘、菜单、系统弹窗等，须由 Codex CLI Computer Use **严格串行**验收。
+  - `webui`：纯网页端或 daemon/protocol，可用自动化测试或浏览器验收，不占用桌面 Computer Use。
   - `release`：版本升级与三平台发版筹备/执行单。
-
-### Linear 交接评论模板
-
-- **Antigravity → Codex（开发交接）**须包含：
-  - Git 分支名、PR 链接、**完整 40 位 Head SHA**
-  - 改动摘要与影响范围（UI / daemon / desktop / protocol / scripts / docs）
-  - 已执行的本地自测命令与结果
-  - 可执行的验收清单（明确哪些项跑自动化、哪些项需要 `cua`）与风险点
-- **Codex → Antigravity / Owner（验收回执）**须包含：
-  - **Verified SHA**（必须与交接的 Head SHA 一致）与结论（`PASS` / `FAIL` / `BLOCKED`）
-  - 执行的自动化测试命令与结果
-  - 独立 Code Review 结论与真机/CUA 验收证据（截图直接上传为 Linear 附件）
-  - 若为 `FAIL`，区分阻塞项（必改）与非阻塞建议
-- **阅读体验**：面向人类阅读的需求、设计摘要与验收标准写在正文顶部；大量面向代理的文件列表、命令或日志细节放入 Linear 支持的 `+++ Agent notes ... +++` 折叠块。
+  - 旧跨窗口接力标签（`antigravity`、`codex-qa`、`changes-requested`）及双边定时轮询流程已废止，不再使用。
+- **阅读体验**：面向人类阅读的需求背景、设计摘要、PR 链接与最终验收结论写在正文或简洁评论中；多轮 Codex CLI 原始审查日志保存在本机隔离目录，不刷屏污染 Linear。
 
 ---
 
@@ -61,8 +57,8 @@ owner 2026-12-02 定。本文是本仓库现行的协作、开发、验收、CI 
 
 1. **日常开发面向 `dev`**：新功能、修复和流程调整，默认从最新 `origin/dev` 建独立分支（Antigravity 使用 `agy/<issue-key>-<主题>`，如 `agy/cla-12-tray-menu`；owner 明确交由 Codex 修改时使用 `codex/<主题>`），在隔离 worktree 中开发、自测。日常 PR 的目标是 `dev`；同步基线时 merge 最新 `dev`，不 force-push，不 rebase 已 push 的分支。未完成或暂不发布的功能留在开发分支。
 2. **PR 粒度与审查**：一个 PR 对应一个完整的功能或修复，不人为按行数拆分；diff（不含 lockfile 与生成文件）超过约 1500 行时，按跨模块整体 + 分模块方式拆开审查；超过约 5000 行或审查者报告无法读完时，按可独立审查与验收的边界拆 PR。改动涉及子进程、并发、关闭或清理顺序、错误路径、macOS 原生代码、数据迁移或合入门禁（CI 与本规则）时，除常规跨模型独立审查外，需加做一轮多角度风险审查。
-3. **多片功能集成分支（可选）**：当大功能必须拆成多片顺序开发时，可从最新 `origin/dev` 建 `agy/<功能>-integration`；各片 PR 以集成分支为目标（不触发 `dev` CI、不打 `frozen`），各自完成审查后合入集成分支；全部完成后再统一开一个集成分支 → `dev` 的 PR，写齐独立审查结论并加 `frozen` 跑一次完整 CI。
-4. **合入 `dev` 条件**：完成必要自动化检查、跨模型独立审查及本次需要的验收，并解决评审线程、通过 `CI gate` 后，方可在准确 Head SHA 上合入 `dev`。
+3. **多片功能集成分支（可选）**：当大功能必须拆成多片顺序开发时，可从最新 `origin/dev` 建 `agy/<功能>-integration`；各片 PR 以集成分支为目标（不触发 `dev` CI、不打 `frozen`，且 PR 标题不带 `CLA-xx` 编号以避免合入集成分支时触发 Linear 联动提前误标 `Done`），各自完成审查后合入集成分支；全部完成后再统一开一个集成分支 → `dev` 的集成 PR（关联对应工单号），写齐独立审查结论并加 `frozen` 跑一次完整 CI。
+4. **合入 `dev` 条件（默认先体验再合入）**：完成必要自动化检查、Codex CLI 跨模型独立审查及本次需要的验收，并解决评审线程、通过 `CI gate` 后，涉及用户可见行为的改动默认先交付 owner 本地体验确认（除非 owner 明确指示“验收通过直接合入 `dev`”），获确认后再在准确 Head SHA 上合入 `dev`。
 5. **Owner 本地验收直通规则**：owner 在本机 Mac 本地验收时提出的建议、意见和修改需求，由当前协助的代理（Antigravity 或 Codex）完成本地修改并交给 owner 验收。owner 明确表示“OK”“验收通过”“可以合入”等认可后，默认指将本次验收过的提交合入 `dev`，不再要求额外模型审查或二次确认合入；PR 描述须记录 owner 需求、修改、验收结果与对应提交 SHA，独立审查结论填写“owner 已在本机本地验收通过，按本地验收规则直接合入”。自动化检查、`frozen` 和 GitHub 分支保护照旧执行；认可不覆盖后续产品行为变化。
 6. **`dev` 集成原则**：`dev` 用于集成、内部试用和集中验收，应保持可运行。单项功能通过不等于整批发布通过。合入后发现阻塞问题，先修复或通过新 PR revert，不通过挑选提交绕过问题。
 7. **`dev → main` 提升**：owner 决定何时集中把 `dev` 提升到 `main`，不存在自动合入或自动发版授权。准备发布时，由 Antigravity 汇总该版本 Milestone 下的功能、验收结果和准确源码 SHA，起草 Release Notes 并开 `dev → main` PR；若需在 `dev` 继续开发的同时固定本批候选，可从选定的 `dev` SHA 建 `agy/promote-<版本>`（或 `codex/promote-<版本>`）分支。候选必须包含选定 SHA 的全部历史，不随意 cherry-pick。
@@ -145,6 +141,7 @@ owner 可直接指定 Mac Codex 按 `.agents/skills/release-mac/SKILL.md` 做发
 ### 数据与环境隔离
 
 - 严禁触碰 owner 日常自用的 `~/.vonvon-bot`、`com.vonvon.bot.daemon`、bridge 和 `/Applications/Vonvon Bot.app`（除非 owner 明确要求安装预览版到本机）。
+- 当 owner 明确要求将待体验版本安装到本机 `/Applications/Vonvon Bot.app` 时，须先确认保留原版本备份（如 `~/.vonvon-bot-app-backup-<原版本>`），使用 `packages/desktop/entitlements.plist` 与 Developer ID Application 签名打包，且严禁改动 owner 其余生产 Bot 配置或测试清单之外的群组。
 - 隔离的 `HOME`、`VONVON_HOME`、userData 和 `VONVON_DESKTOP_TEST_HOME` **只写在单条被测命令前面**（例如 `HOME="$T/home" VONVON_HOME="$T/vh" npx vitest run`），不在 shell 中赋值或 `export`。`git`、`gh` 和签名/公证命令使用本机正常账号和钥匙串。
 - 涉及 launchd / 装卸后台服务的测试命令，必须显式传入非 `$HOME/.vonvon-bot` 的 `VONVON_HOME`，确保任务名带数据目录哈希而不影响 owner 的 `com.vonvon.bot.daemon`。
 
@@ -157,8 +154,8 @@ owner 可直接指定 Mac Codex 按 `.agents/skills/release-mac/SKILL.md` 做发
 
 - 每个任务在独立 worktree 中运行；合入或验收结束后用 `git worktree remove` 清理，不手动复制 `node_modules`、`dist`、`build` 或 `release`。
 - 本机 Mac 上 **Computer Use（`cua`）、测试 Bot 环境以及签名打包同一时间只给一个任务占用**，必须严格串行。
-- 界面验收优先使用自动化测试或网页端控制；只有桌面外壳自身行为（窗口、停止/启动 daemon、托盘、菜单、系统弹窗）才使用 Codex Computer Use。飞书侧测试操作优先使用 `lark-cli`，不操作真实飞书客户端。
-- 若因 Mac 锁屏或权限弹窗导致 Computer Use 失败，立即停止当前任务并在 Linear 标 `BLOCKED` 与 `needs-owner`，不盲目重试。
+- 界面验收优先使用自动化测试或 Antigravity 的 `ego-browser` skill；只有桌面外壳自身行为（窗口、停止/启动 daemon、托盘、菜单、系统弹窗）或跨桌面应用视觉/操作核验才调用本机 Codex CLI Computer Use。飞书侧测试操作优先使用 `lark-cli`，不操作真实飞书客户端。
+- 若因 Mac 锁屏或权限弹窗导致 Computer Use 失败，立即停止当前验收并在对话中向 owner 报告阻塞（若有关联 Linear 工单同时标 `needs-owner`），不盲目重试。
 
 ### 对外脱敏红线（Linear / GitHub / 文档 / 摘要）
 
