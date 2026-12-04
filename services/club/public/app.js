@@ -1,4 +1,15 @@
 (() => {
+  // Align top nav scroll hairline and CTA fill with vonvon.cc
+  const navEl = document.querySelector('[data-nav]');
+  if (navEl) {
+    const syncNav = () => {
+      navEl.toggleAttribute('data-scrolled', window.scrollY > 8);
+      navEl.toggleAttribute('data-cta-filled', window.scrollY > 420);
+    };
+    syncNav();
+    window.addEventListener('scroll', syncNav, { passive: true });
+  }
+
   const state = { sort: 'hot', q: '' };
   let pendingDocRefresh = null;
 
