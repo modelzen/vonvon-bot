@@ -14,34 +14,54 @@
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Vonvon 灵感 Club · 飞书 AI 同事配方社区">
   <meta name="twitter:description" content="在飞书私聊里一句话安装开源 AI 同事配方，或把你的好工作流分享给社区。">
-  <meta name="theme-color" content="#ffffff">
+  <meta name="theme-color" content="#f9f9f7">
   <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">
-  <link rel="stylesheet" href="/styles.css?v=16">
+  <link rel="stylesheet" href="/styles.css?v=17">
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Vonvon 灵感 Club","url":"https://club.vonvon.cc/","description":"发现和分享好用的 Vonvon Bot 飞书 AI 同事配方社区。"}</script>
 </head>
 <body>
-  <header class="nav">
+  <a class="skip" href="#main">跳到正文</a>
+
+  <header class="nav" data-nav>
     <div class="nav-in">
-      <a class="nav-brand" href="/" aria-label="Vonvon 灵感 Club 首页">
-        <img src="/logo-224.webp" width="30" height="30" alt="Vonvon Bot 戴帽子的小猫 logo">
-        <span class="nav-brand-text">
-          <span class="nav-brand-title">Vonvon 灵感 Club</span>
-        </span>
+      <a class="nav-brand" href="https://vonvon.cc/" aria-label="Vonvon Bot 首页">
+        <img src="/logo-224.webp" width="28" height="28" alt="Vonvon Bot 的 logo：戴帽子的小猫">
+        <span>Vonvon Bot</span>
       </a>
 
       <nav class="nav-links" aria-label="页面导航">
-        <a href="https://vonvon.cc/" target="_blank" rel="noopener noreferrer">官网</a>
-        <a href="https://vonvon.cc/get/" target="_blank" rel="noopener noreferrer">下载</a>
+        <a href="https://vonvon.cc/#features">能力</a>
+        <a href="https://vonvon.cc/#workflows">场景</a>
+        <a href="/" aria-current="page">灵感 Club</a>
+        <a href="https://vonvon.cc/docs/">文档</a>
+        <a href="https://vonvon.cc/changelog/">更新日志</a>
       </nav>
 
       <div class="nav-cta">
-        <button class="btn btn-primary btn-sm" id="open-create-btn" type="button">+ 创作我的配方</button>
+        <a class="btn nav-dl-btn" href="https://vonvon.cc/get/" data-nav-dl>下载</a>
       </div>
     </div>
   </header>
 
-  <main class="wrap main">
-    <h1 class="sr-only">Vonvon 灵感 Club — 飞书 AI 同事配方社区</h1>
+  <main id="main" class="wrap main">
+    <header class="club-head">
+      <div class="club-head-row">
+        <div class="club-head-copy">
+          <div class="club-eyebrow">
+            <span class="club-brand-inline"><img src="/logo-224.webp" width="20" height="20" alt="" aria-hidden="true">Vonvon Bot</span>
+            <span class="club-eyebrow-sep" aria-hidden="true"></span>
+            <span>飞书 AI 同事配方社区</span>
+          </div>
+          <h1>灵感 Club</h1>
+          <p class="club-lead">挑一份跑顺手的配方，发到飞书私聊一句话装进自己的群；也可以把你的好玩法分享出来。</p>
+        </div>
+        <div class="club-head-actions">
+          <button class="btn btn-primary" id="open-create-btn" type="button">+ 创作我的配方</button>
+        </div>
+      </div>
+      <div class="sec-rule" aria-hidden="true"><i></i></div>
+    </header>
+
     <section class="toolbar hidden" id="toolbar" aria-label="搜索与排序">
       <div class="search-wrap">
         <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -70,15 +90,16 @@
   <footer class="foot">
     <div class="wrap foot-in">
       <div class="foot-brand">
-        <img src="/logo-224.webp" width="96" height="96" alt="Vonvon Bot 的 logo：戴帽子的小猫" loading="lazy">
+        <img src="/logo-224.webp" width="72" height="72" alt="Vonvon Bot 的 logo：戴帽子的小猫" loading="lazy">
         <p>Vonvon Bot 主动接活，把时间还给你。</p>
         <p class="foot-contact">联系我们：<a href="mailto:support@vonvon.cc">support@vonvon.cc</a></p>
       </div>
       <nav class="foot-links" aria-label="页脚">
-        <a href="https://vonvon.cc/get/" target="_blank" rel="noopener noreferrer">下载</a>
-        <a href="https://vonvon.cc/changelog/" target="_blank" rel="noopener noreferrer">更新日志</a>
-        <a href="https://vonvon.cc/docs/" target="_blank" rel="noopener noreferrer">文档</a>
-        <a href="https://vonvon.cc/#community" target="_blank" rel="noopener noreferrer">交流群</a>
+        <a href="https://vonvon.cc/get/">下载</a>
+        <a href="/" aria-current="page">灵感 Club</a>
+        <a href="https://vonvon.cc/changelog/">更新日志</a>
+        <a href="https://vonvon.cc/docs/">文档</a>
+        <a href="https://vonvon.cc/#community">交流群</a>
       </nav>
     </div>
     <div class="wrap foot-base">
@@ -102,7 +123,7 @@
           <span class="step-num">1</span>
           <span><strong>先安装 Vonvon Bot</strong><span class="step-note">（已安装可跳过）</span></span>
         </div>
-        <a class="btn btn-dark btn-sm" href="https://vonvon.cc/get/" target="_blank" rel="noopener noreferrer">下载客户端 →</a>
+        <a class="btn btn-line btn-sm" href="https://vonvon.cc/get/" target="_blank" rel="noopener noreferrer">下载客户端 →</a>
       </div>
 
       <div class="modal-step-section">
@@ -127,7 +148,7 @@
 
           <div class="modal-mode-panel hidden" id="mode-panel-agent" role="tabpanel">
             <div class="panel-desc-row">
-              <p class="panel-desc">发给 Codex、Claude Code、Codex Cloud 或 Cursor 等任意 Agent：</p>
+              <p class="panel-desc">发给 Codex、Claude Code、Antigravity 或 Cursor 等任意 Agent：</p>
               <a class="way-link" href="/skills/vonvon-template-creator/SKILL.md" target="_blank" rel="noopener noreferrer">查看 Skill 源码 →</a>
             </div>
             <div class="copy-box copy-box-multi">
@@ -144,6 +165,6 @@
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/app.js?v=11" defer></script>
+  <script src="/app.js?v=12" defer></script>
 </body>
 </html>
