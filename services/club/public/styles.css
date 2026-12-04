@@ -157,6 +157,7 @@ code {
   font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.015em;
+  white-space: nowrap;
 }
 .nav-brand img { width: 28px; height: 28px; mix-blend-mode: multiply; }
 .nav-links {
@@ -199,22 +200,24 @@ code {
 .nav[data-cta-filled] .nav-dl-btn:hover { background: var(--orange-hover); border-color: var(--orange-hover); }
 
 @media (max-width: 780px) {
-  .nav-in { grid-template-columns: auto 1fr auto; gap: 10px; }
+  .nav-in { grid-template-columns: auto 1fr auto; gap: 8px; padding: 0 14px; }
+  .nav-brand { gap: 6px; font-size: 14px; }
+  .nav-brand img { width: 24px; height: 24px; }
+  .nav-links { gap: 2px; }
   .nav-links a:nth-child(1),
   .nav-links a:nth-child(2) { display: none; }
-  .nav-links a { padding: 6px 9px; font-size: 13px; }
-  .nav-dl-btn { min-height: 34px; padding: 0 14px; font-size: 13px; }
-}
-@media (max-width: 480px) {
-  .nav-in { gap: 8px; padding: 0 16px; }
-  .nav-links { gap: 2px; }
   .nav-links a { padding: 5px 7px; font-size: 12.5px; }
-  .nav-dl-btn { padding: 0 12px; font-size: 12.5px; }
+  .nav-dl-btn { min-height: 32px; padding: 0 13px; font-size: 12.5px; }
 }
-@media (max-width: 400px) {
+@media (max-width: 374px) {
+  .nav-in { padding: 0 10px; gap: 4px; }
+  .nav-brand { gap: 5px; font-size: 13px; }
+  .nav-links a { padding: 5px 5px; font-size: 12px; }
+  .nav-dl-btn { padding: 0 11px; font-size: 12px; }
+}
+@media (max-width: 340px) {
   .nav-brand span { display: none; }
   .nav-brand img { width: 26px; height: 26px; }
-  .nav-links a { padding: 5px 6px; font-size: 12px; }
 }
 
 /* ── 主体与页头（对齐下载页/更新日志的编辑式页头 + 20px 品牌橙刻度线） ──── */
@@ -247,6 +250,7 @@ code {
   color: var(--ink);
   font-weight: 700;
   letter-spacing: -0.015em;
+  white-space: nowrap;
 }
 .club-brand-inline img { width: 20px; height: 20px; mix-blend-mode: multiply; }
 .club-eyebrow-sep { width: 1px; height: 13px; background: rgba(20, 20, 20, 0.16); }
@@ -649,6 +653,7 @@ code {
   width: 100%;
   max-height: calc(100vh - 32px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 28px;
   box-shadow: var(--sh-win);
 }
@@ -816,14 +821,22 @@ code {
   bottom: 28px;
   transform: translateX(-50%);
   z-index: 70;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  text-align: center;
   background: var(--ink);
   color: #fff;
   font-size: 13px;
+  line-height: 1.5;
   padding: 10px 18px;
   border-radius: 999px;
   box-shadow: 0 12px 30px rgba(20, 20, 20, 0.22);
 }
 
+@media (max-width: 1180px) {
+  .club-brand-inline,
+  .club-eyebrow-sep { display: none; }
+}
 @media (max-width: 760px) {
   .main { padding-top: 36px; padding-bottom: 64px; }
   .club-head h1 { font-size: 32px; }
@@ -833,8 +846,8 @@ code {
 }
 @media (max-width: 580px) {
   .modal-card { padding: 22px 18px; border-radius: 20px; }
-  .modal-mode-tabs { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
-  .modal-mode-tab { text-align: center; padding: 7px 10px; font-size: 12.5px; }
+  .modal-mode-tabs { width: 100%; display: flex; }
+  .modal-mode-tab { flex: 1 1 auto; text-align: center; white-space: nowrap; padding: 7px 8px; font-size: 12px; }
   .copy-box { flex-wrap: wrap; }
   .copy-box .copy-prompt-btn { margin-left: auto; }
   .card-install-btn { min-height: 28px; padding: 0 11px; font-size: 12px; }
