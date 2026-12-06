@@ -437,14 +437,14 @@ export function CardDisplayPage({initial, initialReminder, onDraftChange, onSave
   const processContentHidden = (toolsBlock?.mode === 'off') && (thinkingBlock?.mode === 'off');
   const processDetailDisabled = draft.reply?.streamText === false || processContentHidden;
   const processDetailNote = draft.reply?.streamText === false
-    ? '完成后输出时不展示执行过程，此项不生效。'
+    ? '切回流式输出后可调整。'
     : processContentHidden
-      ? '工具调用与思考内容均已关闭；开启任一项后可调整过程详略。'
+      ? '开启「显示工具调用」或「显示思考内容」后可调整。'
       : processDetail === 'compact'
-        ? '工具始终合并且不保留正常输出，较长思考会截断；过程超限时保留近期步骤与报错，不续过程卡，最终答复仍完整。'
+        ? '合并工具步骤，过程过长时优先保留近期步骤和报错。'
         : processDetail === 'full'
-          ? '不合并工具、不截断思考与过程说明，每步保留工具输出预览；接近单卡上限即续卡，单条超大内容转附件发送。'
-          : '常规任务保留工具输出预览；接近单卡上限时先合并工具、收起正常输出（保留报错与完整思考），仍超出再续卡，不漏步骤。';
+          ? '逐条显示工具调用和输出预览，保留完整思考，按需续卡。'
+          : '保留输出预览，卡片快满时先压缩过程，再按需续卡。';
   const contextHidden = block?.kind === 'context' && !findComponent(card.body.elements, block.id);
   const component = block ? findComponent(card.body.elements, block.id) ?? exampleNode(block, block.kind === 'context' ? frame : undefined, usage) : undefined;
   const draggedBlock = draft.blocks.find(item => item.id === dragged);
