@@ -3,7 +3,7 @@ import {DirectorySearchStep} from './DirectorySearchStep';
 import {RpcError} from '@vonvon/client/browser';
 import {useActiveDevice, useClient, type ActiveDevice} from './client-context';
 import {configureProvider, onDevice} from './device-copy';
-import {lazy, Suspense, useEffect, useRef, useState} from 'react';
+import {Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode} from 'react';
 import type {Agent, AgentSettingsView, HostSettingsView, DecisionModelsView, JudgeSelectionView, DesktopSnapshot, CommandResult, Conversation, FolderChoice, PendingGroup, Permission, ToolState} from '@vonvon/protocol';
 import {buildDefaultWelcomeMessage, FULL_ACCESS_WARNING, normalizeWelcomeMessage, toolSchema, welcomeMessageProblem} from '@vonvon/protocol';
 import {providerDecisionProblem} from './settings/DecisionFields';
@@ -21,10 +21,38 @@ import {AgentAvatar} from './AgentAvatar';
 import './setup/join-group.css';
 import {SETUP_PROVIDERS, isAcpTool, providerInstalled, providerNames, providerUsable, type SetupProvider} from './setup/provider-state';
 
-const WelcomeMessageEditor = lazy(() => import('./WelcomeMessageEditor'));
+const createLazyWelcomeEditor = () => lazy(() => import('./WelcomeMessageEditor'));
+let WelcomeMessageEditor = createLazyWelcomeEditor();
+
+class WelcomeEditorBoundary extends Component<
+  {children: ReactNode; onError: () => void; onRetry: () => void; onSwitchSilent: () => void},
+  {failed: boolean}
+> {
+  state = {failed: false};
+  static getDerivedStateFromError() { return {failed: true}; }
+  componentDidCatch() { this.props.onError(); }
+  render() {
+    if (this.state.failed) {
+      return (
+        <InlineNotice
+          title="入群消息编辑器加载失败"
+          tone="warning"
+          actions={<>
+            <Button size="sm" onClick={() => { this.setState({failed: false}); this.props.onRetry(); }}>重试</Button>
+            <Button size="sm" onClick={this.props.onSwitchSilent}>切换为不发送</Button>
+          </>}
+        >
+          请重试加载编辑器，或切换为「不发送」继续连接群聊。
+        </InlineNotice>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 type Mode = {kind: 'create'} | {kind: 'existing'} | {kind: 'bind'; group: PendingGroup};
 type WelcomeMode = 'silent' | 'send';
+type WelcomeEditorStatus = 'idle' | 'loading' | 'ready' | 'failed';
 // One vocabulary for the Bot settings and group setup. Do not preselect a communication mode.
 export const CONVERSATIONS = communicationModes.map(({value, label, description}) => ({value, label, description}));
 export function conversationsFor(topic: boolean) {return CONVERSATIONS.filter(option => !topic || option.value !== 'shared');}
@@ -132,6 +160,8 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
   const [welcomeMode, setWelcomeMode] = useState<WelcomeMode>('silent');
   const [welcomeText, setWelcomeText] = useState('');
   const [welcomeCustomized, setWelcomeCustomized] = useState(false);
+  const [welcomeEditorStatus, setWelcomeEditorStatus] = useState<WelcomeEditorStatus>('idle');
+  const [welcomeEditorRetry, setWelcomeEditorRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (choosingDirectory) directoryWasOpen.current = true;
@@ -154,15 +184,20 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
     provider: tool,
   });
   const effectiveWelcomeText = welcomeCustomized ? welcomeText : defaultWelcomeText;
+  const welcomeEditorPending = welcomeMode === 'send' && welcomeEditorStatus !== 'ready';
   const welcomeProblem = welcomeMode === 'send' ? welcomeMessageProblem(effectiveWelcomeText) : undefined;
   const decisionFresh = open && decisionReady.serial === decisionSerial.current && decisionReady.epoch === decisionOpenEpoch.current;
   const judgeProblem = conversation === 'smart' ? decisionReadError || (!decisionFresh || !decisionView ? '正在读取默认决策模型，请稍候。' : judgeSetupProblem({kind: 'default'}, decisionView.services, providers.map(item => item.id), {kind: 'ready', configuration: decisionView.configuration}, device)) : undefined;
   const dirty = Boolean(name !== (mode.kind === 'bind' ? mode.group.name : '') || folder || existingDirectory || pickedTool !== undefined || pickedPermission !== undefined || conversation || response || welcomeMode !== 'silent' || welcomeCustomized);
-  function discard() {setName(''); setFolder(undefined); setExistingDirectory(false); setPickedTool(undefined); setPickedPermission(undefined); setConversation(undefined); setResponse(undefined); setWelcomeMode('silent'); setWelcomeText(''); setWelcomeCustomized(false);}
+  function setWelcomeSelection(next: WelcomeMode) {
+    setWelcomeMode(next);
+    setWelcomeEditorStatus(next === 'send' ? 'loading' : 'idle');
+  }
+  function discard() {setName(''); setFolder(undefined); setExistingDirectory(false); setPickedTool(undefined); setPickedPermission(undefined); setConversation(undefined); setResponse(undefined); setWelcomeMode('silent'); setWelcomeText(''); setWelcomeCustomized(false); setWelcomeEditorStatus('idle');}
   function close() {if (!busy) navigate(() => {active.current = false; onClose();});}
   function switchMode(next: Mode) {
     if (busy) return;
-    navigate(() => {setMode(next); setName(next.kind === 'bind' ? next.group.name : ''); setFolder(undefined); setExistingDirectory(false); setPickedPermission(undefined); setWelcomeMode('silent'); setWelcomeText(''); setWelcomeCustomized(false); setError('');});
+    navigate(() => {setMode(next); setName(next.kind === 'bind' ? next.group.name : ''); setFolder(undefined); setExistingDirectory(false); setPickedPermission(undefined); setWelcomeMode('silent'); setWelcomeText(''); setWelcomeCustomized(false); setWelcomeEditorStatus('idle'); setError('');});
   }
   async function save() {
     if (busy || mode.kind === 'existing' || locked) return false;
@@ -176,6 +211,10 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
     // Explicitly track the host default; older saved groups retain their previous override.
     const decision = conversation === 'smart' ? {judge: {kind: 'default' as const}} : {};
     if (nameProblem) {setError(nameProblem); return false;}
+    if (welcomeEditorPending) {
+      setError(welcomeEditorStatus === 'failed' ? '入群消息编辑器加载失败，请重试或切换为「不发送」。' : '正在加载入群消息编辑器，请稍候。');
+      return false;
+    }
     if (welcomeProblem) {setError(welcomeProblem); return false;}
     const welcome = welcomeMode === 'send' ? {welcomeMessage: normalizeWelcomeMessage(effectiveWelcomeText)} : {};
     setBusy(true); setError('');
@@ -217,7 +256,7 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
     finally {setBusy(false);}
   }
   return <Dialog open={open} size="lg" title={<span className="join-group-title"><span className="join-group-heading">{choosingDirectory && <IconButton label="返回添加群聊" variant="ghost" size="sm" disabled={busy} onClick={() => setChoosingDirectory(false)}><ArrowLeft size={16}/></IconButton>}{choosingDirectory ? '选择工作目录' : mode.kind === 'bind' ? '连接飞书群' : '添加飞书群'}</span><span className="join-group-agent"><AgentAvatar agent={agent}/><span title={agent.name}>{agent.name}</span></span></span>} onClose={busy ? undefined : choosingDirectory ? () => setChoosingDirectory(false) : close}
-    footer={choosingDirectory ? <><span className="directory-key-hints">↑ ↓ 选择 <span>↵ 使用目录</span></span><Button disabled={busy} onClick={() => setChoosingDirectory(false)}>返回</Button></> : mode.kind !== 'existing' ? <><Button disabled={busy} onClick={close}>取消</Button><Button variant="primary" loading={busy} disabled={locked || !tool || !ready(tool) || !name.trim() || Boolean(nameProblem) || (existingDirectory && !folder) || !conversation || Boolean(judgeProblem) || Boolean(welcomeProblem)} onClick={() => void save()}>{mode.kind === 'create' ? (welcomeMode === 'send' ? '创建并发送入群消息' : '创建并连接') : (welcomeMode === 'send' ? '连接并发送入群消息' : '连接')}</Button></> : undefined}>
+    footer={choosingDirectory ? <><span className="directory-key-hints">↑ ↓ 选择 <span>↵ 使用目录</span></span><Button disabled={busy} onClick={() => setChoosingDirectory(false)}>返回</Button></> : mode.kind !== 'existing' ? <><Button disabled={busy} onClick={close}>取消</Button><Button variant="primary" loading={busy} disabled={locked || !tool || !ready(tool) || !name.trim() || Boolean(nameProblem) || (existingDirectory && !folder) || !conversation || Boolean(judgeProblem) || welcomeEditorPending || Boolean(welcomeProblem)} onClick={() => void save()}>{mode.kind === 'create' ? (welcomeMode === 'send' ? '创建并发送入群消息' : '创建并连接') : (welcomeMode === 'send' ? '连接并发送入群消息' : '连接')}</Button></> : undefined}>
     {choosingDirectory ? <DirectorySearchStep onBusyChange={setBusy} onChoose={choice => {setFolder(choice); setChoosingDirectory(false);}}/> : <div className="page-stack join-group-flow">
       {mode.kind !== 'bind' && <div className="join-group-flow__modes" role="group" aria-label="加入方式">
         <Button aria-pressed={mode.kind === 'create'} disabled={busy} onClick={() => switchMode({kind: 'create'})}>创建群聊</Button>
@@ -289,27 +328,35 @@ export function JoinGroupDialog({open = true, agent, pending, initialGroup, init
               disabled={busy}
               value={welcomeMode}
               choices={[{value: 'silent', label: '不发送'}, {value: 'send', label: '发送入群消息'}]}
-              onChange={value => setWelcomeMode(value)}
+              onChange={value => setWelcomeSelection(value)}
             />}
           />
-          {welcomeMode === 'send' && <Suspense fallback={<div className="welcome-editor-loading" role="status">正在加载编辑器…</div>}>
-            <WelcomeMessageEditor
-              value={effectiveWelcomeText}
-              disabled={busy}
-              canReset={welcomeCustomized}
-              error={welcomeProblem}
-              onChange={next => {
-                if (normalizeWelcomeMessage(next) === normalizeWelcomeMessage(defaultWelcomeText)) {
-                  setWelcomeCustomized(false);
-                  setWelcomeText('');
-                } else {
-                  setWelcomeCustomized(true);
-                  setWelcomeText(next);
-                }
-              }}
-              onReset={() => {setWelcomeCustomized(false); setWelcomeText('');}}
-            />
-          </Suspense>}
+          {welcomeMode === 'send' && <WelcomeEditorBoundary
+            key={welcomeEditorRetry}
+            onError={() => setWelcomeEditorStatus('failed')}
+            onRetry={() => {WelcomeMessageEditor = createLazyWelcomeEditor(); setWelcomeEditorStatus('loading'); setWelcomeEditorRetry(count => count + 1);}}
+            onSwitchSilent={() => setWelcomeSelection('silent')}
+          >
+            <Suspense fallback={<div className="welcome-editor-loading" role="status">正在加载编辑器…</div>}>
+              <WelcomeMessageEditor
+                value={effectiveWelcomeText}
+                disabled={busy}
+                canReset={welcomeCustomized}
+                error={welcomeProblem}
+                onReady={() => setWelcomeEditorStatus('ready')}
+                onChange={next => {
+                  if (normalizeWelcomeMessage(next) === normalizeWelcomeMessage(defaultWelcomeText)) {
+                    setWelcomeCustomized(false);
+                    setWelcomeText('');
+                  } else {
+                    setWelcomeCustomized(true);
+                    setWelcomeText(next);
+                  }
+                }}
+                onReset={() => {setWelcomeCustomized(false); setWelcomeText('');}}
+              />
+            </Suspense>
+          </WelcomeEditorBoundary>}
         </SettingsGroup>
       </>}
       {mode.kind === 'create' && lock && <CreationLockNotice failure={lock} />}

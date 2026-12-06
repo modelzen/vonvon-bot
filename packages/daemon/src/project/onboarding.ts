@@ -55,11 +55,15 @@ export async function onboardGroup(
     try {
       const guarded = await guardText(channel.rawClient, welcomeText, chatId);
       const content = buildWelcomePostContent(guarded);
-      await channel.rawClient.im.v1.message.create({
+      const res = await channel.rawClient.im.v1.message.create({
         params: { receive_id_type: 'chat_id' },
         data: { receive_id: chatId, msg_type: 'post', content },
       });
-      log.info('project', 'onboard-welcome', { name: project.name });
+      if (res && typeof res.code === 'number' && res.code !== 0) {
+        log.fail('project', new Error(`Feishu message.create failed: code=${res.code}${res.msg ? ` msg=${res.msg}` : ''}`), { phase: 'onboard-welcome' });
+      } else {
+        log.info('project', 'onboard-welcome', { name: project.name });
+      }
     } catch (err) {
       log.fail('project', err, { phase: 'onboard-welcome' });
     }
@@ -68,13 +72,17 @@ export async function onboardGroup(
   // 2. Chat Tab → public command manual (created groups only).
   if (decorate && HELP_DOC_URL) {
     try {
-      await channel.rawClient.im.v1.chatTab.create({
+      const res = await channel.rawClient.im.v1.chatTab.create({
         path: { chat_id: chatId },
         data: {
           chat_tabs: [{ tab_name: '👈 使用说明', tab_type: 'url', tab_content: { url: HELP_DOC_URL } }],
         },
       });
-      log.info('project', 'onboard-tab', { name: project.name });
+      if (res && typeof res.code === 'number' && res.code !== 0) {
+        log.fail('project', new Error(`Feishu chatTab.create failed: code=${res.code}${res.msg ? ` msg=${res.msg}` : ''}`), { phase: 'onboard-tab' });
+      } else {
+        log.info('project', 'onboard-tab', { name: project.name });
+      }
     } catch (err) {
       log.fail('project', err, { phase: 'onboard-tab' });
     }

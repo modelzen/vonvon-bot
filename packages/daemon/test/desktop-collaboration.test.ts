@@ -549,7 +549,16 @@ it('creates a group silently by default and sends a guarded Feishu post only whe
       chat_tabs: [{ tab_name: '👈 使用说明', tab_content: { url: 'https://vonvon.bot/docs/commands/' } }],
     });
 
-    await app.collaboration({ action: 'createProject', requestId: 'c848d29f-69db-4f53-849d-577453388ac9', name: 'welcomed-created', kind: 'multi', backend: 'codex-appserver', welcomeMessage: '欢迎 <at user_id="ou_x">小王</at>\n- 直接提问' });
+    const welcomeRequest = {
+      action: 'createProject' as const,
+      requestId: 'c848d29f-69db-4f53-849d-577453388ac9',
+      name: 'welcomed-created',
+      kind: 'multi' as const,
+      backend: 'codex-appserver' as const,
+      welcomeMessage: '欢迎 <at user_id="ou_x">小王</at>\n- 直接提问',
+    };
+    const [firstReply, concurrentReply] = await Promise.all([app.collaboration(welcomeRequest), app.collaboration(welcomeRequest)]);
+    expect(firstReply).toEqual(concurrentReply);
     const messages = fake.requests.filter(r => r.method === 'POST' && r.path === '/open-apis/im/v1/messages');
     expect(messages).toHaveLength(1);
     expect(messages[0]?.data).toMatchObject({ receive_id: 'oc_c848d29f-69db-4f53-849d-577453388ac9', msg_type: 'post' });
@@ -558,6 +567,16 @@ it('creates a group silently by default and sends a guarded Feishu post only whe
     expect(fake.requests.some(r => r.path.includes('/pins'))).toBe(false);
     expect(fake.requests.some(r => r.path.includes('/announcement'))).toBe(false);
     expect(fake.requests.some(r => r.path.includes('/menu_tree'))).toBe(false);
+
+    // Restart replay with identical welcomeMessage stays idempotent (still only 1 welcome message); changed/omitted welcomeMessage is refused.
+    await app.shutdown();
+    const restarted = creator(fake.client);
+    try {
+      expect(await restarted.collaboration(welcomeRequest)).toEqual(firstReply);
+      expect(fake.requests.filter(r => r.method === 'POST' && r.path === '/open-apis/im/v1/messages')).toHaveLength(1);
+      await expect(restarted.collaboration({ ...welcomeRequest, welcomeMessage: '不同的入群消息' })).rejects.toThrow('其他参数');
+      await expect(restarted.collaboration({ ...welcomeRequest, welcomeMessage: undefined })).rejects.toThrow('其他参数');
+    } finally { await restarted.shutdown(); }
   } finally { await app.shutdown(); }
 });
 it.each(['directory', 'alias'] as const)('admits an explicit %s before remote creation and retains the request after restart', async selection => {

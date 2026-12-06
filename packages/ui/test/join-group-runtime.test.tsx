@@ -386,10 +386,25 @@ it('defaults to silent onboarding (omitting welcomeMessage) and sends optional e
     welcomeChoice.props.onChange('send');
     ui = render(bind, tools);
     expect(ui.submit.props.children).toBe(bind ? '连接并发送入群消息' : '创建并发送入群消息');
+    // Submit stays disabled while lazy WelcomeMessageEditor is loading.
+    expect(ui.submit.props.disabled).toBe(true);
     let editor = ui.all.find(node => 'canReset' in node.props && 'onReset' in node.props)!;
     expect(editor.props.value).toContain('**Claude**');
     expect(editor.props.value).toContain('https://vonvon.bot/docs/commands/');
     expect(editor.props.canReset).toBe(false);
+
+    // Load failure keeps submit blocked; retry returns to loading; onReady unlocks submit.
+    const boundary = ui.all.find(node => typeof node.props.onError === 'function' && typeof node.props.onSwitchSilent === 'function')!;
+    boundary.props.onError();
+    ui = render(bind, tools);
+    expect(ui.submit.props.disabled).toBe(true);
+    boundary.props.onRetry();
+    ui = render(bind, tools);
+    expect(ui.submit.props.disabled).toBe(true);
+    editor = ui.all.find(node => 'canReset' in node.props && 'onReset' in node.props)!;
+    editor.props.onReady();
+    ui = render(bind, tools);
+    expect(ui.submit.props.disabled).toBe(false);
 
     // Blank message blocks submit.
     editor.props.onChange('   ');

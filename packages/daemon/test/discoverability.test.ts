@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { LarkChannel } from '@larksuiteoapi/node-sdk';
+import { log } from '../src/core/logger';
 import { DISCOVERY_SCOPES, GRANT_SCOPES, REQUIRED_SCOPES, SCOPE_LABELS } from '../src/config/scopes';
 import { OPTIONAL_EVENTS, REQUIRED_EVENTS } from '../src/utils/event-diagnosis';
 import { classifyReaction, CONTINUE_EMOJIS, STOP_EMOJIS } from '../src/bot/handle-message';
@@ -63,7 +64,7 @@ interface FakeCalls {
 }
 
 /** onboardGroup 所需的最小 rawClient 假件；tabFail 时 chatTab.create 抛错，messageFail 时 message.create 抛错。 */
-function fakeChannel(calls: FakeCalls, opts: { tabFail?: boolean; messageFail?: boolean } = {}): LarkChannel {
+function fakeChannel(calls: FakeCalls, opts: { tabFail?: boolean; messageFail?: boolean; messageCode?: number; tabCode?: number } = {}): LarkChannel {
   return {
     rawClient: {
       im: {
@@ -72,7 +73,9 @@ function fakeChannel(calls: FakeCalls, opts: { tabFail?: boolean; messageFail?: 
             create: async (payload: unknown) => {
               if (opts.messageFail) throw new Error('welcome send failed');
               calls.messages.push(payload);
-              return { data: { message_id: 'om_welcome' } };
+              return opts.messageCode !== undefined
+                ? { code: opts.messageCode, msg: 'feishu business error' }
+                : { code: 0, data: { message_id: 'om_welcome' } };
             },
           },
           pin: {
@@ -85,7 +88,7 @@ function fakeChannel(calls: FakeCalls, opts: { tabFail?: boolean; messageFail?: 
             create: async (payload: unknown) => {
               if (opts.tabFail) throw new Error('99991672 no permission: im:chat.tabs:write_only');
               calls.tabs.push(payload);
-              return {};
+              return opts.tabCode !== undefined ? { code: opts.tabCode, msg: 'tab business error' } : { code: 0 };
             },
           },
           chatMenuTree: {
@@ -181,5 +184,25 @@ describe('onboardGroup（默认静默、可选 post(md) 入群消息与群装饰
     const calls2: FakeCalls = { messages: [], pins: [], tabs: [], menus: [] };
     await expect(onboardGroup(fakeChannel(calls2, { tabFail: true }), project(), { welcomeMessage: 'hello' })).resolves.toBeUndefined();
     expect(calls2.messages).toHaveLength(1);
+  });
+
+  it('飞书返回非零业务错误码时记录失败日志（而非成功），且不抛出或阻断后续步骤', async () => {
+    const infoSpy = vi.spyOn(log, 'info').mockImplementation(() => {});
+    const failSpy = vi.spyOn(log, 'fail').mockImplementation(() => {});
+    try {
+      const calls: FakeCalls = { messages: [], pins: [], tabs: [], menus: [] };
+      await expect(
+        onboardGroup(fakeChannel(calls, { messageCode: 230001, tabCode: 99991672 }), project(), { welcomeMessage: 'hello' }),
+      ).resolves.toBeUndefined();
+      expect(calls.messages).toHaveLength(1);
+      expect(calls.tabs).toHaveLength(1);
+      expect(infoSpy).not.toHaveBeenCalledWith('project', 'onboard-welcome', expect.anything());
+      expect(infoSpy).not.toHaveBeenCalledWith('project', 'onboard-tab', expect.anything());
+      expect(failSpy).toHaveBeenCalledWith('project', expect.objectContaining({ message: expect.stringContaining('code=230001') }), { phase: 'onboard-welcome' });
+      expect(failSpy).toHaveBeenCalledWith('project', expect.objectContaining({ message: expect.stringContaining('code=99991672') }), { phase: 'onboard-tab' });
+    } finally {
+      infoSpy.mockRestore();
+      failSpy.mockRestore();
+    }
   });
 });

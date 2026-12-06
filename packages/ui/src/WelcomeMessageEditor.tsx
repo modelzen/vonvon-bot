@@ -11,7 +11,7 @@ import Link from '@tiptap/extension-link';
 import { BulletList, ListItem, ListKeymap, OrderedList } from '@tiptap/extension-list';
 import { Placeholder, UndoRedo } from '@tiptap/extensions';
 import { normalizeWelcomeMessage, WELCOME_MESSAGE_MAX_LENGTH } from '@vonvon/protocol';
-import { markdownToWelcomeDoc, welcomeDocToMarkdown } from './welcome-message-markdown';
+import { isSafeLinkHref, markdownToWelcomeDoc, welcomeDocToMarkdown } from './welcome-message-markdown';
 import './welcome-message-editor.css';
 
 export interface WelcomeMessageEditorProps {
@@ -21,6 +21,7 @@ export interface WelcomeMessageEditorProps {
   error?: string;
   onChange: (markdown: string) => void;
   onReset: () => void;
+  onReady?: () => void;
 }
 
 const EMPTY_ACTIVE = { bold: false, italic: false, code: false, bulletList: false, orderedList: false };
@@ -32,9 +33,12 @@ export default function WelcomeMessageEditor({
   error,
   onChange,
   onReset,
+  onReady,
 }: WelcomeMessageEditorProps) {
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
   const lastSerializedRef = useRef(normalizeWelcomeMessage(value));
 
   const editor = useEditor({
@@ -56,7 +60,8 @@ export default function WelcomeMessageEditor({
         openOnClick: false,
         autolink: true,
         linkOnPaste: true,
-        protocols: ['http', 'https'],
+        isAllowedUri: url => isSafeLinkHref(url),
+        shouldAutoLink: url => isSafeLinkHref(url),
       }),
       UndoRedo,
       Placeholder.configure({
@@ -78,6 +83,11 @@ export default function WelcomeMessageEditor({
       onChangeRef.current(next);
     },
   });
+
+  useEffect(() => {
+    if (!editor) return;
+    onReadyRef.current?.();
+  }, [editor]);
 
   useEffect(() => {
     if (!editor) return;
