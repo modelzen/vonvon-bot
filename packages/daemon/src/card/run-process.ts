@@ -601,6 +601,8 @@ function truncateBytesWithNotice(value: string, maxBytes: number): string {
   return truncated ? `${text}…\n（内容过长，已截断；完整内容 ${String(value.length)} 字符）` : value;
 }
 
+const FENCE_CLOSE_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/u;
+
 function openFenceInfo(text: string): { char: '`' | '~'; length: number } | null {
   let openFence: { char: '`' | '~'; length: number } | null = null;
   for (const line of text.split('\n')) {
@@ -619,17 +621,34 @@ function openFenceInfo(text: string): { char: '`' | '~'; length: number } | null
   return openFence;
 }
 
-function truncateCompactProse(value: string, maxBytes: number, kind: 'reasoning' | 'text'): string {
+/**
+ * Truncate markdown to at most `maxBytes` UTF-8 bytes while preserving valid
+ * CommonMark code fences: closing fences always stand alone on their own line,
+ * and both ellipsis and `notice` remain outside any fenced code block.
+ */
+export function truncateMarkdownWithNotice(
+  value: string,
+  maxBytes: number,
+  notice: string,
+): string {
   const { text, truncated } = sliceUtf8Bytes(value, maxBytes);
   if (!truncated) return value;
   const trimmed = text.trimEnd();
   const openFence = openFenceInfo(trimmed);
-  const label = kind === 'reasoning' ? '思考较长' : '内容较长';
   if (openFence) {
     const closingFence = openFence.char.repeat(openFence.length);
-    return `${trimmed}\n…\n${closingFence}\n\n_（${label}，已截断；共 ${String(value.length)} 字）_`;
+    return `${trimmed}\n${closingFence}\n\n… ${notice}`;
   }
-  return `${trimmed}…\n\n_（${label}，已截断；共 ${String(value.length)} 字）_`;
+  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1);
+  if (FENCE_CLOSE_LINE_RE.test(lastLine)) {
+    return `${trimmed}\n\n… ${notice}`;
+  }
+  return `${trimmed}…\n\n${notice}`;
+}
+
+function truncateCompactProse(value: string, maxBytes: number, kind: 'reasoning' | 'text'): string {
+  const label = kind === 'reasoning' ? '思考较长' : '内容较长';
+  return truncateMarkdownWithNotice(value, maxBytes, `_（${label}，已截断；共 ${String(value.length)} 字）_`);
 }
 
 export function runElapsedMs(state: RunState, now = Date.now()): number | undefined {

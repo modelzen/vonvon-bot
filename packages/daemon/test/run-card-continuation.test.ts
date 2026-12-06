@@ -13,11 +13,13 @@ import {
 } from '../src/card/run-segment';
 import {
   buildSafeLiveCard,
+  pendingAttachmentsFor,
   planLiveRollover,
   planTerminalCards,
   sendOverflowAttachment,
   applyResolvedAttachmentsToBlocks,
 } from '../src/bot/run-card-continuation';
+import { truncateMarkdownWithNotice } from '../src/card/run-process';
 
 function makeCommands(count: number, padLen = 600, output = 'ok'): Block[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -501,7 +503,8 @@ describe('processDetail tiers (compact / balanced / full) and boundary fixes', (
     expect(liveJson).toContain('CMD_119_');
     expect(liveJson).not.toContain('OK_OUT');
 
-    // Verify fenced reasoning truncation closes the code fence cleanly under CommonMark parsing.
+    // Verify fenced reasoning truncation closes the code fence cleanly under CommonMark parsing,
+    // including when the cut lands right on a closing fence (```, ````, ~~~) and keeps ellipsis outside fences.
     const singleReasonCard = buildRunCard({
       rs: { ...initialState, startedAt: 1, completedAt: 2000, terminal: 'done', footer: null, blocks: [{ kind: 'reasoning', id: 'r_only', content: fencedReasoning, streaming: false }] },
       cardDisplay: compactCardDisplay,
@@ -512,9 +515,20 @@ describe('processDetail tiers (compact / balanced / full) and boundary fixes', (
     const parsedBlocks = parseMarkdownBlocks(mdEl?.content ?? '', { live: true });
     expect(parsedBlocks.some(b => b.kind === 'code_block')).toBe(true);
     expect(parsedBlocks.every(b => !b.unclosed)).toBe(true);
+    expect(parsedBlocks.find(b => b.kind === 'code_block')?.raw).not.toContain('…');
+
+    for (const fence of ['```', '````', '~~~']) {
+      const exactClose = `${fence}ts\n${'a'.repeat(1_480)}\n${fence}\n后续说明`;
+      const cutBytes = Buffer.byteLength(`${fence}ts\n${'a'.repeat(1_480)}\n${fence}`, 'utf8');
+      const truncated = truncateMarkdownWithNotice(exactClose, cutBytes, '_（已截断）_');
+      const parsed = parseMarkdownBlocks(truncated, { live: true });
+      expect(parsed.some(b => b.kind === 'code_block')).toBe(true);
+      expect(parsed.every(b => !b.unclosed)).toBe(true);
+      expect(truncated).not.toContain(`${fence}…`);
+    }
   });
 
-  it('compact fallback stays strictly within card budget even with heavy custom cardDisplay chrome', async () => {
+  it('compact fallback stays strictly within card budget even with heavy custom cardDisplay chrome, huge live answer, and attachment answer', async () => {
     const heavyDisplay = defaultCardDisplay();
     heavyDisplay.reply = { streamText: true, collapseAfterRun: true, processDetail: 'compact' };
     for (let i = 0; i < 12; i += 1) {
@@ -554,30 +568,70 @@ describe('processDetail tiers (compact / balanced / full) and boundary fixes', (
     expect(liveMetrics.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
     expect(liveMetrics.tables).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxTables);
 
-    const terminalRc: RunCardState = {
-      rs: { ...initialState, startedAt: 1, completedAt: 5000, terminal: 'done', footer: null, blocks },
+    // Live cooldown fallback with >36 KB streaming answer must also stay strictly within card budget.
+    const hugeLiveAnswer = buildSafeLiveCard({
+      rs: {
+        ...initialState,
+        startedAt: 1,
+        blocks: [...blocks, { kind: 'text', id: 'huge_live_ans', content: '答复。'.repeat(4_000), streaming: true }],
+      },
       cardDisplay: heavyDisplay,
-    };
-    const planned = planTerminalCards(terminalRc, DEFAULT_CARD_BUDGET);
-    expect(planned.length).toBeGreaterThanOrEqual(1);
-    for (const item of planned) {
-      const built = buildRunCard({
-        ...terminalRc,
-        rs: { ...terminalRc.rs, blocks: [...item.blocks] },
-        processOnly: item.processOnly,
-        answerOnly: item.answerOnly,
-        continued: item.continued,
-        unboundedProcess: !item.keepLatestOnOmit,
-        compactProcess: item.compactProcess,
-        keepLatestOnOmit: item.keepLatestOnOmit,
-        processBodyBudget: item.processBodyBudget,
-        omissionReason: item.omissionReason,
-        bypassCardDisplayLayout: item.bypassCardDisplayLayout,
-      });
-      const m = measureCard(built);
-      expect(m.bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
-      expect(m.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
-      expect(m.tables).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxTables);
+      unboundedProcess: false,
+    }, DEFAULT_CARD_BUDGET);
+    const hugeLiveMetrics = measureCard(hugeLiveAnswer);
+    expect(hugeLiveMetrics.bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+    expect(hugeLiveMetrics.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
+    expect(hugeLiveMetrics.tables).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxTables);
+
+    // Terminal with heavy chrome + unbroken 15 KB answer (and attachment resolution) must fit strictly within budget.
+    for (const answerContent of ['字'.repeat(5_000), `\`\`\`json\n${'{"k":"v"}\n'.repeat(3_500)}\`\`\``]) {
+      const terminalRc: RunCardState = {
+        rs: {
+          ...initialState,
+          startedAt: 1,
+          completedAt: 5000,
+          terminal: 'done',
+          footer: null,
+          blocks: [...blocks, { kind: 'text', id: 'ans', content: answerContent, streaming: false }],
+        },
+        cardDisplay: heavyDisplay,
+      };
+      const planned = planTerminalCards(terminalRc, DEFAULT_CARD_BUDGET);
+      expect(planned.length).toBeGreaterThanOrEqual(1);
+      for (const item of planned) {
+        const pendingViews = item.oversized.length > 0 ? pendingAttachmentsFor(undefined, item.oversized) : undefined;
+        const sentViews = item.oversized.length > 0
+          ? new Map(item.oversized.map((s, idx) => [s.key, {
+              status: 'sent' as const,
+              label: s.label,
+              preview: s.preview,
+              bytes: Buffer.byteLength(s.raw, 'utf8'),
+              fileName: `code-${String(idx + 1)}.json`,
+              messageLink: `https://applink.feishu.cn/client/message/open?openId=${'x'.repeat(100)}`,
+            }]))
+          : undefined;
+        for (const views of [pendingViews, sentViews]) {
+          const resolvedBlocks = views ? applyResolvedAttachmentsToBlocks(item.blocks, views) : [...item.blocks];
+          const built = buildRunCard({
+            ...terminalRc,
+            rs: { ...terminalRc.rs, blocks: resolvedBlocks },
+            processOnly: item.processOnly,
+            answerOnly: item.answerOnly,
+            continued: item.continued,
+            unboundedProcess: !item.keepLatestOnOmit,
+            compactProcess: item.compactProcess,
+            keepLatestOnOmit: item.keepLatestOnOmit,
+            processBodyBudget: item.processBodyBudget,
+            omissionReason: item.omissionReason,
+            bypassCardDisplayLayout: item.bypassCardDisplayLayout,
+            overflowAttachments: views,
+          });
+          const m = measureCard(built);
+          expect(m.bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+          expect(m.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
+          expect(m.tables).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxTables);
+        }
+      }
     }
   });
 

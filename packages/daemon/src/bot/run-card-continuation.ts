@@ -35,6 +35,7 @@ import {
   formatOverflowAttachmentMarkdown,
   formatOverflowAttachmentNotice,
   formatToolAttachmentText,
+  truncateMarkdownWithNotice,
   type OverflowAttachmentView,
 } from '../card/run-process';
 import {
@@ -97,6 +98,7 @@ export type LiveRolloverPlan =
       readonly frozenAnswerText: string;
       readonly answerKey: string;
       readonly consumedChars: number;
+      readonly bypassCardDisplayLayout?: boolean;
       readonly oversizedToUpload?: readonly OversizedUploadSpec[];
     }
   | {
@@ -751,9 +753,16 @@ export function planLiveRollover(
   if (answerBlock) {
     const key = blockKey(answerBlock);
     if (settled?.has(key)) return { action: 'keep' };
+    const bypassLiveAnswer = Boolean(
+      baseProbe.cardDisplay
+      && !fitsFrozenAnswerCandidate(baseProbe, 'x'.repeat(2_000), { budget, continued: 'capacity' }),
+    );
+    const answerProbe: RunCardState = bypassLiveAnswer
+      ? { ...baseProbe, bypassCardDisplayLayout: true }
+      : baseProbe;
     const decision = findLiveMarkdownSplit(
       answerBlock.content,
-      prefix => fitsFrozenAnswerCandidate(baseProbe, prefix, { budget, continued: 'capacity' }),
+      prefix => fitsFrozenAnswerCandidate(answerProbe, prefix, { budget, continued: 'capacity' }),
       { live: answerBlock.streaming, blockId: key },
     );
     if (decision.kind === 'split') {
@@ -762,6 +771,7 @@ export function planLiveRollover(
         frozenAnswerText: decision.prefix,
         answerKey: key,
         consumedChars: decision.splitOffset,
+        ...(bypassLiveAnswer ? { bypassCardDisplayLayout: true } : {}),
       };
     }
     if (decision.kind === 'streaming_oversized') {
@@ -785,11 +795,25 @@ export function planLiveRollover(
         nextOffset += 1;
       }
       if (nextOffset < answerBlock.content.length) {
+        let frozenAnswerText = inlinePlaceholderFor(decision.item);
+        let useBypass = bypassLiveAnswer;
+        if (!fitsAnswerSliceInAllStates(answerProbe, frozenAnswerText, [spec], 'capacity', budget)) {
+          if (answerProbe.cardDisplay && !useBypass) {
+            useBypass = true;
+            const nativeProbe = { ...answerProbe, bypassCardDisplayLayout: true };
+            if (!fitsAnswerSliceInAllStates(nativeProbe, frozenAnswerText, [spec], 'capacity', budget)) {
+              frozenAnswerText = placeholderToken(spec.key);
+            }
+          } else {
+            frozenAnswerText = placeholderToken(spec.key);
+          }
+        }
         return {
           action: 'rollover_answer',
-          frozenAnswerText: inlinePlaceholderFor(decision.item),
+          frozenAnswerText,
           answerKey: key,
           consumedChars: nextOffset,
+          ...(useBypass ? { bypassCardDisplayLayout: true } : {}),
           oversizedToUpload: [spec],
         };
       }
@@ -1012,30 +1036,28 @@ export function planTerminalCards(
       answerOnly: true,
       processOnly: false,
     };
-    const bypassAnswerLayout = Boolean(
-      baseAnswerRc.cardDisplay
-      && !fitsFrozenAnswerCandidate(baseAnswerRc, 'x', { budget, includeTerminalChrome: true }),
-    );
-    const effectiveAnswerRc: RunCardState = bypassAnswerLayout
-      ? { ...baseAnswerRc, bypassCardDisplayLayout: true }
-      : baseAnswerRc;
 
-    // Check full final answer against ONE empty card first!
-    if (fitsFrozenAnswerCandidate(effectiveAnswerRc, strippedAnswer, { budget, includeTerminalChrome: true })) {
-      cards.push({
-        role: 'answer',
-        blocks: [{ kind: 'text', id: answerBlock?.id ?? 'answer', content: rawAnswer, streaming: false }],
-        processOnly: false,
-        answerOnly: true,
-        ...(bypassAnswerLayout ? { bypassCardDisplayLayout: true } : {}),
-        answerText: rawAnswer,
-        oversized: [],
-      });
-    } else {
+    const planAnswerFor = (targetRc: RunCardState): { planned: PlannedTerminalCard[]; allFit: boolean } => {
+      const bypassFlag = targetRc.bypassCardDisplayLayout ? { bypassCardDisplayLayout: true as const } : {};
+      // Check full final answer against ONE empty card first!
+      if (fitsFrozenAnswerCandidate(targetRc, strippedAnswer, { budget, includeTerminalChrome: true })) {
+        return {
+          planned: [{
+            role: 'answer',
+            blocks: [{ kind: 'text', id: answerBlock?.id ?? 'answer', content: rawAnswer, streaming: false }],
+            processOnly: false,
+            answerOnly: true,
+            ...bypassFlag,
+            answerText: rawAnswer,
+            oversized: [],
+          }],
+          allFit: true,
+        };
+      }
       // Full answer itself exceeds one empty card -> split at clean paragraph/sentence/atomic boundaries.
       const slices = paginateMarkdown(
         strippedAnswer,
-        (candidateText, _index) => fitsFrozenAnswerCandidate(effectiveAnswerRc, candidateText, {
+        (candidateText, _index) => fitsFrozenAnswerCandidate(targetRc, candidateText, {
           budget,
           continued: 'capacity',
           includeTerminalChrome: true,
@@ -1045,34 +1067,111 @@ export function planTerminalCards(
           makePlaceholder: inlinePlaceholderFor,
         },
       );
-      slices.forEach((slice, index) => {
+      let allFit = true;
+      const planned: PlannedTerminalCard[] = slices.map((slice, index) => {
         const isLast = index === slices.length - 1;
+        const continued: ContinuationReason | undefined = isLast ? undefined : 'capacity';
         const uploads = slice.oversized.map(itemToUploadSpec);
-        cards.push({
+        let text = slice.text;
+        if (!fitsAnswerSliceInAllStates(targetRc, text, uploads, continued, budget)) {
+          if (targetRc.bypassCardDisplayLayout && uploads.length > 0) {
+            // Even without custom cardDisplay layout, shrink inline preview so the attachment card fits.
+            const compactPlaceholder = uploads.map(u => placeholderToken(u.key)).join('\n\n');
+            if (fitsAnswerSliceInAllStates(targetRc, compactPlaceholder, uploads, continued, budget)) {
+              text = compactPlaceholder;
+            } else {
+              allFit = false;
+            }
+          } else {
+            allFit = false;
+          }
+        }
+        return {
           role: 'answer',
-          blocks: [{ kind: 'text', id: `${answerBlock?.id ?? 'answer'}_p${String(index)}`, content: slice.text, streaming: false }],
+          blocks: [{ kind: 'text', id: `${answerBlock?.id ?? 'answer'}_p${String(index)}`, content: text, streaming: false }],
           processOnly: false,
           answerOnly: true,
-          continued: isLast ? undefined : 'capacity',
-          ...(bypassAnswerLayout ? { bypassCardDisplayLayout: true } : {}),
-          answerText: slice.text,
+          continued,
+          ...bypassFlag,
+          answerText: text,
           oversized: uploads,
-        });
+        };
       });
+      return { planned, allFit };
+    };
+
+    const primary = planAnswerFor(baseAnswerRc);
+    if (primary.allFit || !baseAnswerRc.cardDisplay) {
+      cards.push(...primary.planned);
+    } else {
+      cards.push(...planAnswerFor({ ...baseAnswerRc, bypassCardDisplayLayout: true }).planned);
     }
   } else if (cards.length === 0) {
     // No visible process and no stripped answer (e.g., error/timeout/empty card or fence-only reply).
+    const emptyProbe: RunCardState = {
+      ...baseRc,
+      rs: { ...baseRc.rs, blocks: [...blocks] },
+      processOnly: false,
+      answerOnly: baseRc.answerOnly === true,
+    };
+    const bypassEmpty = Boolean(
+      emptyProbe.cardDisplay && !tryFitsCard(() => buildRunCard(emptyProbe), budget, FROZEN_RESERVE),
+    );
     cards.push({
       role: 'combined',
       blocks,
       processOnly: false,
       answerOnly: baseRc.answerOnly === true,
+      ...(bypassEmpty ? { bypassCardDisplayLayout: true } : {}),
       answerText: rawAnswer,
       oversized: [],
     });
   }
 
   return cards;
+}
+
+function simulatedAttachmentViews(
+  base: ReadonlyMap<string, OverflowAttachmentView> | undefined,
+  uploads: readonly OversizedUploadSpec[],
+  mode: 'pending' | 'sent' | 'failed',
+): Map<string, OverflowAttachmentView> {
+  const map = new Map(base);
+  for (const spec of uploads) {
+    map.set(spec.key, {
+      status: mode,
+      label: spec.label,
+      preview: spec.preview,
+      bytes: Buffer.byteLength(spec.raw, 'utf8'),
+      ...(mode === 'sent'
+        ? {
+            fileName: overflowAttachmentFileName(spec, 999),
+            messageLink: `https://applink.feishu.cn/client/message/open?openId=${'x'.repeat(120)}`,
+          }
+        : mode === 'failed'
+          ? { error: '附件上传失败或权限不足，请检查配置。'.padEnd(80, '。') }
+          : {}),
+    });
+  }
+  return map;
+}
+
+function fitsAnswerSliceInAllStates(
+  targetRc: RunCardState,
+  text: string,
+  uploads: readonly OversizedUploadSpec[],
+  continued: ContinuationReason | undefined,
+  budget: CardBudget,
+): boolean {
+  const modes: ReadonlyArray<'pending' | 'sent' | 'failed'> = uploads.length > 0 ? ['pending', 'sent', 'failed'] : ['pending'];
+  for (const mode of modes) {
+    const views = uploads.length > 0 ? simulatedAttachmentViews(targetRc.overflowAttachments, uploads, mode) : targetRc.overflowAttachments;
+    const resolvedText = views ? resolveAttachmentPlaceholders(text, views) : text;
+    if (!fitsFrozenAnswerCandidate(targetRc, resolvedText, { budget, continued, extraAttachments: views, includeTerminalChrome: true })) {
+      return false;
+    }
+  }
+  return true;
 }
 
 interface PaginatedProcessCard {
@@ -1521,7 +1620,7 @@ export class RunCardContinuation {
         keepLatestOnOmit: frozenKeepLatest,
         processBodyBudget: plan.action === 'rollover_process' ? plan.processBodyBudget : undefined,
         omissionReason: plan.action === 'rollover_process' ? plan.omissionReason : undefined,
-        bypassCardDisplayLayout: plan.action === 'rollover_process' ? plan.bypassCardDisplayLayout === true : false,
+        bypassCardDisplayLayout: plan.bypassCardDisplayLayout === true,
         overflowAttachments: this.uploadedAttachments.size > 0 ? new Map(this.uploadedAttachments) : undefined,
       };
 
@@ -1629,7 +1728,46 @@ export function buildSafeLiveCard(
       if (built) return built;
     }
   }
-  return buildRunCard({ ...baseBounded, bypassCardDisplayLayout: true, processBodyBudget: 0 });
+
+  // Even zero process + native layout exceeded budget (e.g. >26 KB live streaming answer
+  // during rollover cooldown): bound the live answer preview cleanly without mutating rc.
+  const nativeMinimal: RunCardState = {
+    ...baseBounded,
+    bypassCardDisplayLayout: true,
+    processBodyBudget: 0,
+  };
+  const answerIdx = rc.processOnly ? -1 : currentAnswerIndex(rc.rs.blocks);
+  if (answerIdx >= 0) {
+    const answerBlock = rc.rs.blocks[answerIdx] as Extract<Block, { kind: 'text' }>;
+    const notice = '_（内容较长，正在继续生成…）_';
+    for (const maxBytes of [18_000, 12_000, 8_000, 4_000, 2_000, 1_000, 512, 256]) {
+      const truncated = truncateMarkdownWithNotice(answerBlock.content, maxBytes, notice);
+      const nextBlocks = rc.rs.blocks.map((b, i) => (i === answerIdx ? { ...answerBlock, content: truncated } : b));
+      const built = tryFit({ ...nativeMinimal, rs: { ...rc.rs, blocks: nextBlocks } });
+      if (built) return built;
+    }
+    const noticeOnlyBlocks = rc.rs.blocks.map((b, i) => (i === answerIdx ? { ...answerBlock, content: notice } : b));
+    const noticeBuilt = tryFit({ ...nativeMinimal, rs: { ...rc.rs, blocks: noticeOnlyBlocks } });
+    if (noticeBuilt) return noticeBuilt;
+  }
+
+  // Final defensive floor: strip transient subagents/process chrome so the live update never fails Feishu limits.
+  const minimalFallback = tryFit({
+    ...nativeMinimal,
+    rs: {
+      ...rc.rs,
+      blocks: [{ kind: 'text', id: 'safe_live', content: '_（内容较长，正在继续生成…）_', streaming: true }],
+      subagents: [],
+    },
+    voiceMessages: undefined,
+    sessionNotice: undefined,
+  });
+  if (minimalFallback) return minimalFallback;
+  return buildRunCard({
+    rs: { ...rc.rs, blocks: [], subagents: [] },
+    bypassCardDisplayLayout: true,
+    processBodyBudget: 0,
+  });
 }
 
 /** Build a pending-status attachment view map for initial carrier creation when

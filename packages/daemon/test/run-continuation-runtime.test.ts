@@ -517,8 +517,8 @@ describe('runtime capacity-driven card continuation (#798)', () => {
     const cards = createdCards();
     expect(cards).toHaveLength(1);
     const body = json(cards[0]!.finalCard);
-    expect(measureCard(cards[0]!.finalCard).bytes).toBeLessThanOrEqual(28_000);
-    expect(measureCard(cards[0]!.finalCard).components).toBeLessThanOrEqual(200);
+    expect(measureCard(cards[0]!.finalCard).bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+    expect(measureCard(cards[0]!.finalCard).components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
     expect(body).not.toContain('项过程已省略');
     expect(body).toContain('BAL_0_END');
     expect(body).toContain('BAL_54_END');
@@ -549,7 +549,8 @@ describe('runtime capacity-driven card continuation (#798)', () => {
     const cards = createdCards();
     expect(cards).toHaveLength(1);
     const body = json(cards[0]!.finalCard);
-    expect(measureCard(cards[0]!.finalCard).bytes).toBeLessThanOrEqual(28_000);
+    expect(measureCard(cards[0]!.finalCard).bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+    expect(measureCard(cards[0]!.finalCard).components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
     expect(body).toContain('精简模式');
     expect(body).toContain('CMP_EARLY_ERR');
     expect(body).toContain('CMP_119_');
