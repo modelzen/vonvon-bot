@@ -1,17 +1,17 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Link2 } from 'lucide-react';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import Bold from '@tiptap/extension-bold';
-import Italic from '@tiptap/extension-italic';
-import Code from '@tiptap/extension-code';
 import HardBreak from '@tiptap/extension-hard-break';
 import Link from '@tiptap/extension-link';
-import { BulletList, ListItem, ListKeymap, OrderedList } from '@tiptap/extension-list';
+import { ListItem, ListKeymap, OrderedList } from '@tiptap/extension-list';
 import { Placeholder, UndoRedo } from '@tiptap/extensions';
 import { normalizeWelcomeMessage, WELCOME_MESSAGE_MAX_LENGTH } from '@vonvon/protocol';
 import { isSafeLinkHref, markdownToWelcomeDoc, welcomeDocToMarkdown } from './welcome-message-markdown';
+import { Button } from './reference/components/ui';
 import './welcome-message-editor.css';
 
 export interface WelcomeMessageEditorProps {
@@ -24,7 +24,7 @@ export interface WelcomeMessageEditorProps {
   onReady?: () => void;
 }
 
-const EMPTY_ACTIVE = { bold: false, italic: false, code: false, bulletList: false, orderedList: false };
+const EMPTY_ACTIVE = { bold: false, orderedList: false, link: false };
 
 export default function WelcomeMessageEditor({
   value,
@@ -35,6 +35,7 @@ export default function WelcomeMessageEditor({
   onReset,
   onReady,
 }: WelcomeMessageEditorProps) {
+  const [linkInput, setLinkInput] = useState<string | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const onReadyRef = useRef(onReady);
@@ -50,9 +51,6 @@ export default function WelcomeMessageEditor({
       Text,
       HardBreak,
       Bold,
-      Italic,
-      Code,
-      BulletList,
       OrderedList,
       ListItem,
       ListKeymap,
@@ -100,6 +98,7 @@ export default function WelcomeMessageEditor({
     if (normalized === lastSerializedRef.current) return;
     lastSerializedRef.current = normalized;
     editor.commands.setContent(markdownToWelcomeDoc(normalized), { emitUpdate: false });
+    setLinkInput(null);
   }, [editor, value]);
 
   const active = useEditorState({
@@ -108,13 +107,28 @@ export default function WelcomeMessageEditor({
       instance
         ? {
             bold: instance.isActive('bold'),
-            italic: instance.isActive('italic'),
-            code: instance.isActive('code'),
-            bulletList: instance.isActive('bulletList'),
             orderedList: instance.isActive('orderedList'),
+            link: instance.isActive('link'),
           }
         : EMPTY_ACTIVE,
   }) ?? EMPTY_ACTIVE;
+
+  const linkHref = linkInput?.trim() ?? '';
+  const validLink = isSafeLinkHref(linkHref);
+  function closeLink() {
+    setLinkInput(null);
+    editor?.commands.focus();
+  }
+  function applyLink() {
+    if (!editor || disabled || !validLink) return;
+    const chain = editor.chain().focus();
+    if (editor.state.selection.empty && !editor.isActive('link')) {
+      chain.insertContent({ type: 'text', text: linkHref, marks: [{ type: 'link', attrs: { href: linkHref } }] }).run();
+    } else {
+      chain.extendMarkRange('link').setLink({ href: linkHref }).run();
+    }
+    setLinkInput(null);
+  }
 
   const length = normalizeWelcomeMessage(value).length;
   const overLimit = length > WELCOME_MESSAGE_MAX_LENGTH;
@@ -139,52 +153,32 @@ export default function WelcomeMessageEditor({
             </button>
             <button
               type="button"
-              className="welcome-editor__tool welcome-editor__tool--italic"
-              aria-label="斜体"
-              aria-pressed={active.italic}
-              title="斜体（Cmd/Ctrl + I）"
-              disabled={disabled || !editor}
-              onMouseDown={event => event.preventDefault()}
-              onClick={() => editor?.chain().focus().toggleItalic().run()}
-            >
-              I
-            </button>
-            <button
-              type="button"
-              className="welcome-editor__tool welcome-editor__tool--code"
-              aria-label="行内代码"
-              aria-pressed={active.code}
-              title="行内代码（Cmd/Ctrl + E）"
-              disabled={disabled || !editor}
-              onMouseDown={event => event.preventDefault()}
-              onClick={() => editor?.chain().focus().toggleCode().run()}
-            >
-              &lt;/&gt;
-            </button>
-            <span className="welcome-editor__divider" aria-hidden="true" />
-            <button
-              type="button"
               className="welcome-editor__tool"
-              aria-label="无序列表"
-              aria-pressed={active.bulletList}
-              title="无序列表"
-              disabled={disabled || !editor}
-              onMouseDown={event => event.preventDefault()}
-              onClick={() => editor?.chain().focus().toggleBulletList().run()}
-            >
-              • 列表
-            </button>
-            <button
-              type="button"
-              className="welcome-editor__tool"
-              aria-label="有序列表"
+              aria-label="编号列表"
               aria-pressed={active.orderedList}
-              title="有序列表"
+              title="编号列表"
               disabled={disabled || !editor}
               onMouseDown={event => event.preventDefault()}
               onClick={() => editor?.chain().focus().toggleOrderedList().run()}
             >
               1. 编号
+            </button>
+            <button
+              type="button"
+              className="welcome-editor__tool welcome-editor__tool--link"
+              aria-label="链接"
+              aria-expanded={linkInput !== null}
+              aria-pressed={active.link}
+              title="为选中文字添加链接，或插入网址"
+              disabled={disabled || !editor}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => {
+                if (!editor) return;
+                if (linkInput !== null) closeLink();
+                else setLinkInput(editor.getAttributes('link').href ?? '');
+              }}
+            >
+              <Link2 size={14} aria-hidden="true"/> 链接
             </button>
           </div>
           <div className="welcome-editor__meta">
@@ -201,6 +195,20 @@ export default function WelcomeMessageEditor({
             </button>
           </div>
         </div>
+        {linkInput !== null && (
+          <form className="welcome-editor__link-form" noValidate onSubmit={event => {event.preventDefault(); applyLink();}}
+            onKeyDown={event => {
+              if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              closeLink();
+            }}>
+            <input autoFocus aria-label="链接地址" type="url" placeholder="https://example.com"
+              value={linkInput} disabled={disabled} onChange={event => setLinkInput(event.target.value)}/>
+            <Button type="submit" size="sm" disabled={disabled || !validLink}>应用链接</Button>
+            <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={closeLink}>取消</Button>
+          </form>
+        )}
       </div>
       {error && (
         <p className="welcome-editor__error" role="alert">

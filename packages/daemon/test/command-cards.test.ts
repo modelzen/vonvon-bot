@@ -197,7 +197,7 @@ describe('buildHelpCard 权限过滤', () => {
     expect(smart).toContain('💬 **智能开话题** — 不用 @ 我，我会读群消息，合适时接话。主区一条会话；聊到新的事，我自己开话题。');
     expect(smart.match(/我会读群消息/g)).toHaveLength(1);
     expect(smart).not.toContain('免@');
-    expect(smart).toContain('- **@我 + 内容** → 我马上看，该回就回');
+    expect(smart).toContain('2. **@我 + 内容** → 我马上看，该回就回');
     expect(smart).not.toContain('一定回');
     expect(smart).toContain('/new');
     for (const conversation of ['shared', 'smart', 'threads'] as const) {
@@ -258,7 +258,7 @@ describe('buildDefaultWelcomeMessage 按后端能力裁剪命令（与 /help 同
 
   it('连续交谈默认文案列出 /new 与 /resume（codex 默认全能）', () => {
     const single = buildDefaultWelcomeMessage({ conversation: 'shared' });
-    expect(single).toContain('`/new`（或 `/clear`）→ 开新会话（管理员，旧的能 `/resume` 回来，飞书消息保留）');
+    expect(single).toContain('/new（或 /clear）→ 开新会话（管理员，旧的能 /resume 回来，飞书消息保留）');
     expect(single).toContain('/resume');
   });
 

@@ -77,10 +77,14 @@ function providerDisplayName(provider?: string): string {
   return meta?.displayName ?? provider;
 }
 
-function talkBullet(noMention: boolean, tail: string): string {
+function talkInstruction(noMention: boolean, tail: string): string {
   return noMention
-    ? `- 直接发消息（免@）→ ${tail}`
-    : `- **@我 + 内容** → ${tail}（本群默认需 @）`;
+    ? `直接发消息（免@）→ ${tail}`
+    : `**@我 + 内容** → ${tail}（本群默认需 @）`;
+}
+
+function numberedList(lines: string[]): string {
+  return lines.map((line, index) => `${index + 1}. ${line}`).join("\n");
 }
 
 /**
@@ -98,10 +102,10 @@ export function buildDefaultWelcomeMessage(input: DefaultWelcomeMessageInput): s
   const agentName = providerDisplayName(input.provider);
   const docUrl = input.docUrl ?? VONVON_COMMANDS_DOC_URL;
 
-  const goalLine = "- `/goal <目标>` → 自主多轮跑到完成（卡上 ⏹ 终止 / 🎯 结束目标）";
+  const goalLine = "/goal 目标 → 自主多轮跑到完成（卡上 ⏹ 终止 / 🎯 结束目标）";
   const ctxLine = showCompact
-    ? "- `/context` · `/compact` → 看 / 压缩上下文"
-    : "- `/context` → 看上下文占比";
+    ? "/context · /compact → 看 / 压缩上下文"
+    : "/context → 看上下文占比";
 
   const blocks: string[] = [
     `👋 **欢迎使用 Vonvon Bot** — 本群已绑定项目目录，在群里就能驱动本机 **${agentName}** 干活。`,
@@ -114,28 +118,28 @@ export function buildDefaultWelcomeMessage(input: DefaultWelcomeMessageInput): s
         : "💬 **连续交谈** — 主区一条会话，上下文一直连着。";
     const lines = [
       ...(conversation === "smart"
-        ? ["- 直接说话 → 我看情况接话或开话题", "- **@我 + 内容** → 我马上看，该回就回"]
-        : [talkBullet(noMention, "交给我处理")]),
+        ? ["直接说话 → 我看情况接话或开话题", "**@我 + 内容** → 我马上看，该回就回"]
+        : [talkInstruction(noMention, "交给我处理")]),
       ...(showGoal ? [goalLine] : []),
-      "- `/model` → 切换模型 / 推理强度",
-      `- \`/new\`（或 \`/clear\`）→ 开新会话（管理员，${showResume ? "旧的能 `/resume` 回来，" : ""}飞书消息保留）`,
-      ...(showResume ? ["- `/resume` → 切回历史会话（管理员）"] : []),
-      "- `/help` → 命令速查卡",
+      "/model → 切换模型 / 推理强度",
+      `/new（或 /clear）→ 开新会话（管理员，${showResume ? "旧的能 /resume 回来，" : ""}飞书消息保留）`,
+      ...(showResume ? ["/resume → 切回历史会话（管理员）"] : []),
+      "/help → 命令速查卡",
     ];
-    blocks.push(modeHeading, lines.join("\n"));
+    blocks.push(modeHeading, numberedList(lines));
   } else {
     const mainLines = [
-      "- **@我 + 内容** → 开一个新话题并开始（一个话题一条会话）",
+      "**@我 + 内容** → 开一个新话题并开始（一个话题一条会话）",
       ...(showGoal ? [goalLine] : []),
-      ...(showResume ? ["- `/resume` → 恢复历史会话"] : []),
+      ...(showResume ? ["/resume → 恢复历史会话"] : []),
     ];
     const topicLines = [
-      talkBullet(noMention, "继续当前会话"),
-      "- `/model` → 切换模型 / 推理强度",
+      talkInstruction(noMention, "继续当前会话"),
+      "/model → 切换模型 / 推理强度",
       ctxLine,
-      "- `/help` → 任意场景查看当前可用命令",
+      "/help → 任意场景查看当前可用命令",
     ];
-    blocks.push("**👥 主群区**", mainLines.join("\n"), "**🧵 话题内**", topicLines.join("\n"));
+    blocks.push("**👥 主群区**", numberedList(mainLines), "**🧵 话题内**", numberedList(topicLines));
   }
 
   if (docUrl) {
