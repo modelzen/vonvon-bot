@@ -211,21 +211,6 @@
   color: var(--color-status-danger);
 }
 
-.welcome-editor__hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--color-text-secondary);
-}
-
-.welcome-editor__hint code {
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--color-surface-muted);
-  font-family: var(--font-family-mono);
-  font-size: 11px;
-}
-
 .welcome-editor-loading {
   margin: 0 16px 14px;
   padding: 16px 12px;

@@ -65,7 +65,7 @@ export default function WelcomeMessageEditor({
       }),
       UndoRedo,
       Placeholder.configure({
-        placeholder: '输入入群后要发到群里的消息（行首输入 - 变圆点，输入 1. 变蓝色编号）…',
+        placeholder: '输入入群后要发到群里的消息…',
       }),
     ],
     content: markdownToWelcomeDoc(value),
@@ -167,7 +167,7 @@ export default function WelcomeMessageEditor({
               className="welcome-editor__tool"
               aria-label="无序列表"
               aria-pressed={active.bulletList}
-              title="无序列表（行首输入 - 加空格）"
+              title="无序列表"
               disabled={disabled || !editor}
               onMouseDown={event => event.preventDefault()}
               onClick={() => editor?.chain().focus().toggleBulletList().run()}
@@ -179,7 +179,7 @@ export default function WelcomeMessageEditor({
               className="welcome-editor__tool"
               aria-label="有序列表"
               aria-pressed={active.orderedList}
-              title="有序列表（行首输入 1. 加空格）"
+              title="有序列表"
               disabled={disabled || !editor}
               onMouseDown={event => event.preventDefault()}
               onClick={() => editor?.chain().focus().toggleOrderedList().run()}
@@ -207,9 +207,6 @@ export default function WelcomeMessageEditor({
           {error}
         </p>
       )}
-      <p className="welcome-editor__hint">
-        行首输入 <code>- </code> 变圆点、输入 <code>1. </code> 变蓝色编号；发出后以飞书普通富文本消息展示。
-      </p>
     </div>
   );
 }
