@@ -81,11 +81,11 @@ describe('desktop group commands in the owning bot', () => {
     expect(result).toMatchObject({ cwd: join(paths.projectsRootDir, 'fixture/groups/Default web'), blank: true, directories: { workspaces: { primary: join(paths.projectsRootDir, 'fixture/groups/Default web'), additional: [] } } });
     expect(await readPendingGroups(pendingFile)).toEqual([]);
     expect(await execute({ kind: 'bindGroup', input: request })).toEqual(result);
-    expect(fixture.message).toHaveBeenCalledTimes(1);
+    expect(fixture.message).not.toHaveBeenCalled();
     await import('../src/project/registry').then(m => m.removeProject(request.projectName));
   });
 
-  it('commits once through IPC, sends one welcome, and retries identical bindings', async () => {
+  it('commits once through IPC, stays silent by default, sends optional welcome once, and retries identical bindings', async () => {
     const dir = await workspace();
     const fixture = channelFixture();
     const execute = createGroupExecutor(fixture.channel);
@@ -96,9 +96,14 @@ describe('desktop group commands in the owning bot', () => {
     }, message => receive(message));
     const caller = createAdminIpcCaller(respond);
     receive = caller.onMessage;
-    const results = await Promise.all(Array.from({ length: 8 }, () => caller.call({ kind: 'bindGroup', input: input(dir) })));
+    const results = await Promise.all(Array.from({ length: 8 }, () => caller.call({ kind: 'bindGroup', input: { ...input(dir), welcomeMessage: '欢迎加入 **测试群**' } })));
     expect(results.every(result => JSON.stringify(result) === JSON.stringify(results[0]))).toBe(true);
     expect(fixture.message).toHaveBeenCalledTimes(1);
+    const sentPayload = (fixture.message.mock.calls as unknown[][])[0]?.[0] as { data: { msg_type: string; content: string } };
+    expect(sentPayload).toMatchObject({ data: { msg_type: 'post' } });
+    expect(JSON.parse(sentPayload.data.content)).toEqual({
+      zh_cn: { title: '', content: [[{ tag: 'md', text: '欢迎加入 **测试群**' }]] },
+    });
     expect(await listProjects()).toHaveLength(1);
     const saved = JSON.parse(await readFile(paths.projectsFile, 'utf8'));
     expect(saved.projects[0]).toMatchObject({ cwd: await realpath(dir), chatId: 'oc_a', mode: 'qa', origin: 'joined' });
@@ -109,6 +114,7 @@ describe('desktop group commands in the owning bot', () => {
     const sharedDir = await caller.call({ kind: 'bindGroup', input: { ...input(dir), chatId: 'oc_shared_dir', projectName: 'Shared Dir' } });
     expect(sharedDir).toMatchObject({ cwd: await realpath(dir), chatId: 'oc_shared_dir', name: 'Shared Dir' });
     expect((sharedDir as { projectId?: string }).projectId).not.toBe(saved.projects[0].projectId);
+    expect(fixture.message).toHaveBeenCalledTimes(1); // Shared Dir omitted welcomeMessage -> silent
     await import('../src/project/registry').then(m => m.removeProject('Shared Dir'));
     const page = await caller.call({ kind: 'joinedGroups', cursor: 'cursor1' });
     expect(page).toEqual({ groups: [{ chatId: 'oc_a', name: 'Group A', bound: true }], nextCursor: 'page2' });
@@ -128,7 +134,7 @@ describe('desktop group commands in the owning bot', () => {
     expect(() => parseBindGroupInput({ ...input(dir), kind: 'later' })).toThrow('群绑定参数无效');
   });
 
-  it('s25c: binds 智能 as 单会话 plus smart with 免@ off, says so in the one welcome card, and refuses a 免@ with it', async () => {
+  it('s25c: binds 智能 as 单会话 plus smart with 免@ off, stays silent unless welcomeMessage is set, and refuses a 免@ with it', async () => {
     const dir = await workspace();
     const fixture = channelFixture();
     const execute = createGroupExecutor(fixture.channel);
@@ -136,22 +142,23 @@ describe('desktop group commands in the owning bot', () => {
     expect(parseBindGroupInput({ ...input(dir), kind: 'smart' })).toMatchObject({kind: 'smart'});
     expect(parseBindGroupInput({ ...input(dir), kind: 'smart' })).not.toHaveProperty('judge');
     expect(parseBindGroupInput({ ...input(dir), kind: 'smart', judge })).toMatchObject({ kind: 'smart', judge });
+    expect(parseBindGroupInput({ ...input(dir), kind: 'smart', welcomeMessage: ' 欢迎\r\n- 规则 ' })).toMatchObject({ welcomeMessage: '欢迎\n- 规则' });
+    expect(() => parseBindGroupInput({ ...input(dir), kind: 'smart', welcomeMessage: '   ' })).toThrow('入群消息无效');
     for (const noMention of [true, false]) expect(() => parseBindGroupInput({ ...input(dir), kind: 'smart', judge, noMention })).toThrow('没有免 @');
-    const smart = { ...input(dir), chatId: 'oc_s25c', projectName: 'S25c', kind: 'smart' as const, judge };
+    const smart = { ...input(dir), chatId: 'oc_s25c', projectName: 'S25c', kind: 'smart' as const, judge, welcomeMessage: '智能群已就绪，我会读群消息，合适时接话。' };
     const bound = await execute({ kind: 'bindGroup', input: smart });
     expect(bound).toMatchObject({ kind: 'single', smart: true, noMention: false });
     expect(fixture.message).toHaveBeenCalledTimes(1);
     const welcome = JSON.stringify(fixture.message.mock.calls[0]);
-    expect(welcome).toContain('智能开话题');
     expect(welcome).toContain('我会读群消息，合适时接话。');
-    expect(welcome).not.toContain('可开启免@');
     // The same bind again is a retry: no second welcome.
     expect(await execute({ kind: 'bindGroup', input: smart })).toEqual(bound);
     expect(fixture.message).toHaveBeenCalledTimes(1);
     await expect(execute({ kind: 'bindGroup', input: { ...smart, kind: 'single' } })).rejects.toThrow('不可修改');
-    // A 免@ reaching the entry with 智能 (a DM card's shared form) is dropped, never stored on.
+    // A 免@ reaching the entry with 智能 (a DM card's shared form) is dropped, never stored on, and stays silent.
     const picked = await joinExistingGroup(fixture.channel, { name: 'S25c picked', chatId: 'oc_s25c_picked', existingPath: await workspace(), kind: 'smart', judge, noMention: true });
     expect(picked).toMatchObject({ kind: 'single', smart: true, noMention: false });
+    expect(fixture.message).toHaveBeenCalledTimes(1);
   });
 
   it('refuses invalid directories and non-members without welcome or persistence', async () => {
@@ -177,7 +184,7 @@ describe('desktop group commands in the owning bot', () => {
     fixture.message.mockRejectedValue(new Error('welcome unavailable'));
     const execute = createGroupExecutor(fixture.channel);
     const dir = await workspace();
-    const value = { ...input(dir), projectName: 'Second', chatId: 'oc_second' };
+    const value = { ...input(dir), projectName: 'Second', chatId: 'oc_second', welcomeMessage: '欢迎！' };
     await execute({ kind: 'bindGroup', input: value });
     await execute({ kind: 'bindGroup', input: value });
     expect(fixture.message).toHaveBeenCalledTimes(1);
@@ -191,7 +198,7 @@ describe('desktop group commands in the owning bot', () => {
     expect(await readPendingGroups(pendingGroupsFile(paths.projectsFile))).toEqual([]);
     const retried = await execute({ kind: 'bindGroup', input: { ...input(dmDir), projectName: 'DM', chatId: 'oc_dm' } });
     expect(retried).toEqual(dm);
-    expect(fixture.message).toHaveBeenCalledTimes(2);
+    expect(fixture.message).toHaveBeenCalledTimes(1); // DM bind omitted welcomeMessage -> silent
   });
 
   it('keeps successful DM and desktop bindings when pending cleanup cannot read its file', async () => {
@@ -204,11 +211,11 @@ describe('desktop group commands in the owning bot', () => {
       expect(dm.chatId).toBe('oc_corrupt_dm');
       expect((await listProjects()).find(project => project.chatId === dm.chatId)).toEqual(dm);
       const execute = createGroupExecutor(fixture.channel);
-      const value = { ...input(await workspace()), projectName: 'Corrupt queue desktop', chatId: 'oc_corrupt_desktop' };
+      const value = { ...input(await workspace()), projectName: 'Corrupt queue desktop', chatId: 'oc_corrupt_desktop', welcomeMessage: '已连接' };
       const desktop = await execute({ kind: 'bindGroup', input: value });
       expect(desktop).toMatchObject({ chatId: value.chatId });
       expect(await execute({ kind: 'bindGroup', input: value })).toEqual(desktop);
-      expect(fixture.message).toHaveBeenCalledTimes(2);
+      expect(fixture.message).toHaveBeenCalledTimes(1);
       expect(await readFile(pendingFile, 'utf8')).toBe('{');
     } finally { await rm(pendingFile); }
   });
@@ -221,9 +228,9 @@ describe('desktop group commands in the owning bot', () => {
     const first = await joinExistingGroup(fixture.channel, value);
     const bytes = await readFile(paths.projectsFile, 'utf8');
     expect(await joinExistingGroup(fixture.channel, { ...value, addedBy: 'ou_later' })).toEqual(first);
-    expect(await createGroupExecutor(fixture.channel)({ kind: 'bindGroup', input: { ...input(dir), projectName: value.name, chatId: value.chatId } })).toEqual(first);
+    expect(await createGroupExecutor(fixture.channel)({ kind: 'bindGroup', input: { ...input(dir), projectName: value.name, chatId: value.chatId, welcomeMessage: 'retry msg' } })).toEqual(first);
     expect(await readFile(paths.projectsFile, 'utf8')).toBe(bytes);
-    expect(fixture.message).toHaveBeenCalledTimes(1);
+    expect(fixture.message).not.toHaveBeenCalled();
   });
 
   it.each([['qa', false], ['write', true], ['full', true]] as const)('joining an existing group writes %s with network %s', async (mode, network) => {
@@ -246,15 +253,15 @@ describe('desktop group commands in the owning bot', () => {
     expect((await listProjects()).some(project => project.name === value.name)).toBe(false);
   });
 
-  it('commits one canonical binding and welcome across eight mixed DM and web callers', async () => {
+  it('commits one canonical binding and optional welcome across eight mixed DM and web callers', async () => {
     const dir = await workspace();
     const alias = `${dir}-alias`;
     await symlink(dir, alias, process.platform === 'win32' ? 'junction' : 'dir');
     const fixture = channelFixture();
-    const value = { ...input(alias), projectName: 'Mixed bind', chatId: 'oc_mixed' };
+    const value = { ...input(alias), projectName: 'Mixed bind', chatId: 'oc_mixed', welcomeMessage: '欢迎入群' };
     const replies = await Promise.all(Array.from({ length: 8 }, (_, index) => index % 2
       ? createGroupExecutor(fixture.channel)({ kind: 'bindGroup', input: value })
-      : joinExistingGroup(fixture.channel, { name: value.projectName, chatId: value.chatId, existingPath: dir, kind: value.kind, backend: value.backend })));
+      : joinExistingGroup(fixture.channel, { name: value.projectName, chatId: value.chatId, existingPath: dir, kind: value.kind, backend: value.backend, welcomeMessage: value.welcomeMessage })));
     expect(replies.every(reply => JSON.stringify(reply) === JSON.stringify(replies[0]))).toBe(true);
     expect(replies[0]).toMatchObject({ cwd: await realpath(dir), blank: false, directories: { workspaces: { primary: await realpath(dir), additional: [] } } });
     expect(replies[0]).not.toHaveProperty('directories.repositories');
@@ -275,7 +282,7 @@ describe('desktop group commands in the owning bot', () => {
     await expect(joinExistingGroup(fixture.channel, { ...value, chatId: 'oc_name_conflict', existingPath: await workspace() })).rejects.toThrow('项目名');
     expect(await joinExistingGroup(fixture.channel, { ...value, name: ' Conflicts ', mode: 'qa', addedBy: 'ou_changed', noMention: true })).toEqual(first);
     expect(await readFile(paths.projectsFile, 'utf8')).toBe(bytes);
-    expect(fixture.message).toHaveBeenCalledTimes(1);
+    expect(fixture.message).not.toHaveBeenCalled();
 
     // Explicitly requesting qa against an already-bound full group must be rejected rather than silently succeeding.
     const fullGroup = { name: 'Full Bound', chatId: 'oc_full_bound', existingPath: await workspace(), kind: 'multi' as const, backend: 'codex-appserver', mode: 'full' as const, addedBy: 'ou_original' };
@@ -321,7 +328,7 @@ describe('desktop group commands in the owning bot', () => {
     expect(await joinExistingGroup(fixture.channel, value)).toEqual(first);
     await expect(stat(first.cwd)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(paths.projectsFile, 'utf8')).toBe(bytes);
-    expect(fixture.message).toHaveBeenCalledTimes(1);
+    expect(fixture.message).not.toHaveBeenCalled();
   });
 
   it('allocates a stable empty group workspace below the bot namespace', async () => {
@@ -463,7 +470,7 @@ describe('desktop group commands in the owning bot', () => {
     expect(again).not.toHaveProperty('directories');
     expect(await readFile(join(again.cwd, 'notes.md'), 'utf8')).toBe('keep');
     expect(await joinExistingGroup(fixture.channel, request)).toEqual(again);
-    expect(fixture.message).toHaveBeenCalledTimes(1);
+    expect(fixture.message).not.toHaveBeenCalled();
     await removeProject('Legacy group');
     expect(await joinExistingGroup(fixture.channel, { ...request, name: 'Renamed legacy' })).toMatchObject({ cwd: legacy });
     await removeProject('Renamed legacy');

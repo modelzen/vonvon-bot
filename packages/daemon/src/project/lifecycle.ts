@@ -18,7 +18,6 @@ import type { PermissionMode } from '../agent/types';
 import { permissionTable, tierEffect } from '../agent/permission';
 import { DEFAULT_BACKEND_ID, effectiveDefaultBackend, isBackendEntryInstalled } from '../agent';
 import { catalogById, isInstallable, projectCreatableBackends } from '../agent/catalog';
-import { setAnnouncement } from './announcement';
 import { onboardGroup } from './onboarding';
 import { CreationClientClosedError, withCreationClient } from './creation-client';
 
@@ -87,9 +86,11 @@ export interface CreateProjectInput {
    *  for a single backend) → the effective default the runtime used to fall back to, written into the row so the
    *  group never follows a later default (s36d1). */
   backend?: string;
+  /** Optional rich-text (Markdown) message posted to the group after creation. Omitted = silent. */
+  welcomeMessage?: string;
   /** Stops every Feishu call of this creation, for the daemon's shutdown. */
   signal?: AbortSignal;
-  /** One budget for every Feishu call: token, create, admin, announcement and welcome. Default {@link CREATION_BUDGET_MS}. */
+  /** One budget for every Feishu call: token, create, admin and onboarding. Default {@link CREATION_BUDGET_MS}. */
   timeoutMs?: number;
 }
 
@@ -158,6 +159,8 @@ export interface JoinGroupInput {
   mode?: PermissionMode;
   /** agent backend chosen at bind time (fixed afterwards — no switching). */
   backend?: string;
+  /** Optional rich-text (Markdown) message posted to the group after binding. Omitted = silent. */
+  welcomeMessage?: string;
 }
 
 /**
@@ -233,8 +236,9 @@ async function refuseIfLeftOut(client: Client, chatId: string, input: CreateProj
 /**
  * Create a project: check everything local, create a bound Feishu group (bot
  * stays owner, creator invited + promoted to admin), save its row at once, then
- * the admin, announcement and welcome. Every Feishu call of it shares one budget
- * (s36d1); the steps after the save are best-effort and cut when it runs out.
+ * run onboarding (optional welcome message + docs tab). Every Feishu call shares
+ * one budget (s36d1); the steps after the save are best-effort and cut when it
+ * runs out.
  * Throws on duplicate name, a bad path or a stale bot before creating a group,
  * so those leave no orphan group; see {@link creationFailure} for the rest.
  */
@@ -264,7 +268,7 @@ export async function createProject(channel: Pick<LarkChannel, 'rawClient'>, req
   const noMention = entryNoMention(input);
 
   let dispatched = false;
-  return withCreationClient(channel.rawClient, async (client, limits) => {
+  return withCreationClient(channel.rawClient, async (client) => {
     // Create the bound group — bot stays as owner (no owner_id passed); the creator is
     // invited as a member here, then promoted to admin below so the two share every
     // day-to-day permission. The owner (bot) keeps only disband / transfer /
@@ -311,14 +315,13 @@ export async function createProject(channel: Pick<LarkChannel, 'rawClient'>, req
     } catch (error) { throw new CreatedButUnsavedError(chatId, name, error); }
     log.info('project', 'create', { name, chatId, cwd: saved.cwd, blank: saved.blank, kind: sessionModeOf(saved), mode, backend: saved.backend, requestId: input.requestId });
 
-    // Promote the creator to group admin (only the owner, our bot, may), then the
-    // announcement (top banner) and onboarding (welcome card / Pin / tab). All
-    // best-effort: the group is usable even if they fail or run out of budget.
+    // Promote the creator to group admin (only the owner, our bot, may), then
+    // onboarding (optional welcome message + docs tab). All best-effort: the
+    // group is usable even if they fail or run out of budget.
     await client.im.v1.chatManagers
       .addManagers({ path: { chat_id: chatId }, params: { member_id_type: input.invitee.idType }, data: { manager_ids: [input.invitee.id] } })
       .catch((err) => log.fail('project', err, { phase: 'add-manager' }));
-    await setAnnouncement({ rawClient: client }, saved, limits).catch((err) => log.fail('project', err, { phase: 'announcement' }));
-    await onboardGroup({ rawClient: client }, saved).catch((err) => log.fail('project', err, { phase: 'onboard' }));
+    await onboardGroup({ rawClient: client }, saved, { welcomeMessage: input.welcomeMessage }).catch((err) => log.fail('project', err, { phase: 'onboard' }));
     return saved;
   }, { timeoutMs: input.timeoutMs ?? CREATION_BUDGET_MS, signal, onSend: sent => {
     if (sent.method === 'POST' && /\/open-apis\/im\/v1\/chats$/.test(sent.url)) dispatched = true;
@@ -400,8 +403,8 @@ export async function joinExistingGroup(channel: LarkChannel, request: JoinGroup
   if (result.kind === 'existing') return project;
   log.info('project', 'join', { name, chatId: project.chatId, cwd: project.cwd, blank: project.blank, kind: sessionModeOf(project), mode: project.mode, backend: project.backend });
 
-  // Onboarding only (no announcement / Pin / tab — see onboardGroup's joined
-  // branch); best-effort, the binding holds even if the welcome card fails.
-  await onboardGroup(channel, project).catch((err) => log.fail('project', err, { phase: 'onboard-join' }));
+  // Onboarding only (no tab/group-structure changes — see onboardGroup's joined
+  // branch); best-effort, the binding holds even if an optional welcome fails.
+  await onboardGroup(channel, project, { welcomeMessage: input.welcomeMessage }).catch((err) => log.fail('project', err, { phase: 'onboard-join' }));
   return project;
 }

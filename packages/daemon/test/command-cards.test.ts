@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { buildDefaultWelcomeMessage } from '@vonvon/protocol';
 import {
   buildClearedCard,
   buildHelpCard,
   buildResumeCard,
   buildResumeDoneCard,
-  buildWelcomeCard,
   type ResumeCardState,
 } from '../src/card/command-cards';
 import type { ThreadSummary } from '../src/agent/types';
@@ -192,15 +192,17 @@ describe('buildHelpCard 权限过滤', () => {
     expect(JSON.stringify(buildHelpCard('single', false, true, undefined, 'single'))).toContain('本群默认需 @）');
   });
 
-  it('智能群的欢迎卡（s25c）：第一行就是那一句"我会读群消息，合适时接话"，不提免@', () => {
-    const smart = JSON.stringify(buildWelcomeCard('smart', undefined, false));
+  it('智能群的默认入群文案（s25c）：包含"我会读群消息，合适时接话"，不提免@', () => {
+    const smart = buildDefaultWelcomeMessage({ conversation: 'smart', noMention: false });
     expect(smart).toContain('💬 **智能开话题** — 不用 @ 我，我会读群消息，合适时接话。主区一条会话；聊到新的事，我自己开话题。');
     expect(smart.match(/我会读群消息/g)).toHaveLength(1);
     expect(smart).not.toContain('免@');
-    expect(smart).toContain('· **@我 + 内容** → 我马上看，该回就回');
+    expect(smart).toContain('- **@我 + 内容** → 我马上看，该回就回');
     expect(smart).not.toContain('一定回');
     expect(smart).toContain('/new');
-    for (const kind of ['single', 'smart', 'multi'] as const) expect(JSON.stringify(buildWelcomeCard(kind, undefined, false))).not.toContain('/settings');
+    for (const conversation of ['shared', 'smart', 'threads'] as const) {
+      expect(buildDefaultWelcomeMessage({ conversation, noMention: false })).not.toContain('/settings');
+    }
   });
 
   it('单会话群：后端不支持 resume（caps.resume=false）时管理员也不列 /resume，但仍列 /clear', () => {
@@ -217,64 +219,63 @@ describe('/goal 可发现性', () => {
     }
   });
 
-  it('欢迎卡两种群类型都列出 /goal（默认 = codex，caps undefined）', () => {
-    expect(JSON.stringify(buildWelcomeCard('multi'))).toContain('/goal');
-    expect(JSON.stringify(buildWelcomeCard('single'))).toContain('/goal');
+  it('默认入群文案两种群类型都列出 /goal（默认 = codex）', () => {
+    expect(buildDefaultWelcomeMessage({ conversation: 'threads' })).toContain('/goal');
+    expect(buildDefaultWelcomeMessage({ conversation: 'shared' })).toContain('/goal');
   });
 });
 
-describe('buildWelcomeCard 按后端能力裁剪命令（与 /help 同源 caps）', () => {
-  it('caps 标 goal/resume:false 时欢迎卡不列 /goal、/resume，但 compact:true 仍列 /compact 与 /context', () => {
-    // 局部能力：compact 已实现(true)，但 goal/resume 显式 false。
-    const caps = { goal: false, compact: true, resume: false };
-    for (const kind of ['multi', 'single'] as const) {
-      const j = JSON.stringify(buildWelcomeCard(kind, undefined, true, caps));
-      expect(j).not.toContain('/goal');
-      expect(j).not.toContain('/resume');
-      expect(j).toContain('/model'); // 共享能力仍在
+describe('buildDefaultWelcomeMessage 按后端能力裁剪命令（与 /help 同源 caps）', () => {
+  it('caps 标 goal/resume:false 时不列 /goal、/resume，但 compact:true 仍列 /compact 与 /context', () => {
+    const capabilities = { goal: false, compact: true, resume: false };
+    for (const conversation of ['threads', 'shared'] as const) {
+      const text = buildDefaultWelcomeMessage({ conversation, noMention: true, capabilities });
+      expect(text).not.toContain('/goal');
+      expect(text).not.toContain('/resume');
+      expect(text).toContain('/model');
     }
-    const multi = JSON.stringify(buildWelcomeCard('multi', undefined, true, caps));
-    expect(multi).toContain('/compact'); // compact:true → 话题内仍列压缩
+    const multi = buildDefaultWelcomeMessage({ conversation: 'threads', noMention: true, capabilities });
+    expect(multi).toContain('/compact');
     expect(multi).toContain('/context');
   });
 
-  it('caps 全 false 时欢迎卡不列 /goal /resume /compact —— 话题内只剩「/context → 看上下文」', () => {
-    const caps = { goal: false, compact: false, resume: false };
-    const multi = JSON.stringify(buildWelcomeCard('multi', undefined, true, caps));
+  it('caps 全 false 时不列 /goal /resume /compact —— 话题内只剩「/context → 看上下文占比」', () => {
+    const capabilities = { goal: false, compact: false, resume: false };
+    const multi = buildDefaultWelcomeMessage({ conversation: 'threads', noMention: true, capabilities });
     expect(multi).not.toContain('/goal');
     expect(multi).not.toContain('/resume');
     expect(multi).not.toContain('/compact');
-    expect(multi).toContain('/context'); // 看占用仍在
+    expect(multi).toContain('/context');
     expect(multi).toContain('/model');
   });
 
-  it('codex（caps undefined ⇒ 全 true）：欢迎卡仍全列 /goal /resume /compact（向后兼容）', () => {
-    const multi = JSON.stringify(buildWelcomeCard('multi'));
+  it('codex 默认全列 /goal /resume /compact', () => {
+    const multi = buildDefaultWelcomeMessage({ conversation: 'threads' });
     expect(multi).toContain('/goal');
     expect(multi).toContain('/resume');
     expect(multi).toContain('/compact');
   });
 
-  it('单会话群欢迎卡列出 /new 与 /resume（codex 默认全能）', () => {
-    const single = JSON.stringify(buildWelcomeCard('single'));
+  it('连续交谈默认文案列出 /new 与 /resume（codex 默认全能）', () => {
+    const single = buildDefaultWelcomeMessage({ conversation: 'shared' });
     expect(single).toContain('`/new`（或 `/clear`）→ 开新会话（管理员，旧的能 `/resume` 回来，飞书消息保留）');
     expect(single).toContain('/resume');
   });
 
-  it('单会话群欢迎卡：后端不支持 resume 时不列 /resume，但仍列 /new', () => {
-    const single = JSON.stringify(buildWelcomeCard('single', undefined, true, { goal: true, compact: true, resume: false }));
+  it('连续交谈默认文案：后端不支持 resume 时不列 /resume，但仍列 /new', () => {
+    const single = buildDefaultWelcomeMessage({ conversation: 'shared', noMention: true, capabilities: { goal: true, compact: true, resume: false } });
     expect(single).not.toContain('/resume');
     expect(single).toContain('/new');
   });
 
   it('欢迎语按后端展示名区分：缺省 Codex，传 Claude 则文案换成 Claude', () => {
-    const codex = JSON.stringify(buildWelcomeCard('multi'));
+    const codex = buildDefaultWelcomeMessage({ conversation: 'threads' });
     expect(codex).toContain('欢迎使用 Vonvon Bot');
-    expect(codex).toContain('驱动本机 Codex 干活');
+    expect(codex).toContain('**Codex**');
 
-    const claude = JSON.stringify(buildWelcomeCard('multi', undefined, true, undefined, 'Claude'));
+    const claude = buildDefaultWelcomeMessage({ conversation: 'threads', noMention: true, provider: 'claude' });
     expect(claude).toContain('欢迎使用 Vonvon Bot');
-    expect(claude).toContain('驱动本机 Claude 干活');
-    expect(claude).not.toContain('Codex'); // Claude 群里不该再出现 Codex 字样
+    expect(claude).toContain('**Claude**');
+    expect(claude).not.toContain('Codex');
   });
 });

@@ -10,7 +10,6 @@ import {
   form,
   hr,
   input,
-  linkButton,
   md,
   note,
   selectStatic,
@@ -425,70 +424,4 @@ export function buildHelpCard(scope: HelpScope, noMention = true, isAdmin = fals
     elements.push(md('👥 **主群区** — @我开话题，每个话题是独立会话。'), hr(), md(lines.join('\n')));
   }
   return card(elements, { header: { title: '🤖 可用命令', template: 'blue' }, summary: '可用命令' });
-}
-
-/**
- * Welcome card posted when a project group is created or a group is bound — a
- * full overview of every command this group supports, keyed off its session
- * kind. `noMention` is the group's effective 免@ state (so a joined
- * single-session group, which defaults off, doesn't promise免@). Adds a
- * "查看完整手册" link button when a doc URL is configured.
- */
-/**
- * 欢迎卡按会话后端能力裁剪命令（与 {@link buildHelpCard} 同源 caps）：不支持
- * /goal /compact /resume 的后端就不在欢迎卡里列；codex（caps undefined ⇒ 全 true）
- * 保持全列。避免用户第一眼的「使用说明」就推销点了不支持的命令。
- */
-export function buildWelcomeCard(
-  kind: SessionMode,
-  docUrl?: string,
-  noMention = true,
-  caps?: HelpCaps,
-  /** 本群后端的展示名（Codex / Claude …）——欢迎语按后端区分；缺省 'Codex'（向后兼容）。 */
-  agentName = 'Codex',
-): CardObject {
-  const showGoal = caps?.goal ?? true;
-  const showCompact = caps?.compact ?? true;
-  const showResume = caps?.resume ?? true;
-  const goalLine = '· `/goal <目标>` → 自主多轮跑到完成（卡上 ⏹ 终止 / 🎯 结束目标）';
-  // /context 总在；/compact 仅后端支持时合并进同一行。
-  const ctxLine = showCompact ? '· `/context` · `/compact` → 看 / 压缩上下文' : '· `/context` → 看上下文占比';
-  const elements: CardElement[] = [
-    md(`👋 **欢迎使用 Vonvon Bot** — 本群已绑定一个项目目录，在群里就能驱动本机 ${agentName} 干活。`),
-    hr(),
-  ];
-  if (kind !== 'multi') {
-    elements.push(
-      // 智能's first line is what 选了智能 tells the group, merged with how its main area runs (s25c).
-      md(kind === 'smart' ? `💬 **智能开话题** — 不用 @ 我，${SMART_NOTICE}主区一条会话；聊到新的事，我自己开话题。` : '💬 **整群一条会话**（主区一条会话，上下文一直连着）'),
-      md(
-        [
-          ...talkLines(kind, noMention, '交给我处理', '我看情况接话或开话题'),
-          ...(showGoal ? [goalLine] : []),
-          '· `/model` → 切换模型 / 推理强度',
-          `· \`/new\`（或 \`/clear\`）→ 开新会话（管理员，${showResume ? '旧的能 `/resume` 回来，' : ''}飞书消息保留）`,
-          ...(showResume ? ['· `/resume` → 切回历史会话（管理员）'] : []),
-          '· `/help` → 命令速查卡',
-        ].join('\n'),
-      ),
-    );
-  } else {
-    elements.push(
-      md('👥 **主群区**'),
-      md(
-        [
-          '· **@我 + 内容** → 开一个新话题并开始（一个话题一条会话）',
-          ...(showGoal ? [goalLine] : []),
-          ...(showResume ? ['· `/resume` → 恢复历史会话'] : []),
-        ].join('\n'),
-      ),
-      md('🧵 **话题内**'),
-      md([talkLine(noMention, '继续当前会话'), '· `/model` → 切换模型 / 推理强度', ctxLine].join('\n')),
-      note('任意场景发 `/help` 看当前可用命令。'),
-    );
-  }
-  if (docUrl) {
-    elements.push(hr(), actions([linkButton('📖 查看完整使用手册', docUrl, 'primary')]));
-  }
-  return card(elements, { header: { title: '🤖 本群使用说明', template: 'turquoise' }, summary: '本群使用说明' });
 }
