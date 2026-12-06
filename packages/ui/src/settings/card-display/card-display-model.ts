@@ -44,9 +44,14 @@ export const currentCardDisplaySnapshot = (current: CardDisplaySnapshot, conflic
 function normalizeReplyForSave(draft: CardDisplayDraft): CardDisplayDraft {
   const normalized = withReminderBlock(draft);
   const reply = normalized.reply;
-  if (!reply || reply.processDetail !== DEFAULT_CARD_PROCESS_DETAIL) return normalized;
-  const {processDetail: _defaultDetail, ...restReply} = reply;
-  return {...normalized, reply: restReply};
+  if (!reply) return normalized;
+  const dropDetail = reply.processDetail === DEFAULT_CARD_PROCESS_DETAIL;
+  const dropFlowModes = reply.streamText !== false && reply.flowModes !== undefined;
+  if (!dropDetail && !dropFlowModes) return normalized;
+  const nextReply = {...reply};
+  if (dropDetail) delete nextReply.processDetail;
+  if (dropFlowModes) delete nextReply.flowModes;
+  return {...normalized, reply: nextReply};
 }
 export const cardDisplaySaveValue = (draft: CardDisplayDraft): CardDisplayDraft | null => {const normalized = normalizeReplyForSave(draft); return canonicalJson(normalized) === canonicalJson(defaultCardDisplay()) ? null : normalized;};
 export const customScriptCount = (draft: CardDisplayDraft): number => draft.blocks.filter(block => block.kind === 'custom' && block.source === 'script').length;

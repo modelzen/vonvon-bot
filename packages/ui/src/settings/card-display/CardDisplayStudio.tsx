@@ -294,6 +294,7 @@ export function CardDisplayPage({initial, initialReminder, onDraftChange, onSave
     } else if (field === 'streamText' && value && draft.reply?.streamText === false) {
       const stored = draft.reply.flowModes;
       blocks = blocks.map(item => processKinds.has(item.kind) && stored?.[item.id] ? {...item, mode: stored[item.id]!} : item);
+      delete reply.flowModes;
     }
     edit({...draft, blocks, reply});
   }

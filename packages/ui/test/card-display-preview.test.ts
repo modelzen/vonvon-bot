@@ -227,6 +227,12 @@ it('normalizes default processDetail (balanced) back to null on save and renders
   // Schema-parsed objects have keys in {version, blocks, reply} order and must still normalize back to null.
   const schemaRoundTripped = cardDisplayConfigSchema.parse(withDefaultDetail);
   expect(cardDisplaySaveValue(schemaRoundTripped)).toBeNull();
+  // Stale flowModes left after toggling back to streamText: true must also be stripped on save,
+  // while streamText: false keeps its flowModes restore map.
+  const staleFlowModes = {...defaultCardDisplay(), reply:{streamText:true, collapseAfterRun:true, flowModes:{tools:'running' as const}}};
+  expect(cardDisplaySaveValue(staleFlowModes)).toBeNull();
+  const finalWithFlowModes = {...defaultCardDisplay(), reply:{streamText:false, collapseAfterRun:true, flowModes:{tools:'running' as const}}};
+  expect(cardDisplaySaveValue(finalWithFlowModes)?.reply?.flowModes).toEqual({tools:'running'});
 
   const withCompact = {...defaultCardDisplay(), reply:{streamText:true, collapseAfterRun:true, processDetail:'compact' as const}};
   expect(cardDisplaySaveValue(withCompact)?.reply?.processDetail).toBe('compact');

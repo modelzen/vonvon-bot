@@ -183,8 +183,17 @@ it('switches processDetail between compact/balanced/full, updates preview, disab
   const [patch] = ui.props.onSave.mock.calls[0]!;
   expect(patch.cardDisplay.reply.processDetail).toBe('full');
 
-  // Disables processDetail when reply output mode is final-only.
+  // Disables processDetail when reply output mode is final-only, and toggling back to stream
+  // drops flowModes cleanly so returning to default leaves no residual cardDisplay diff.
+  ui.update({saved: patch.cardDisplay, revision: 'r2'});
   button(ui.entry(), '自定义')!.props.onClick();
   ui.choose('回复输出方式', 'final');
   expect(detailSelect().props.disabled).toBe(true);
+  ui.choose('回复输出方式', 'stream');
+  expect(detailSelect().props.disabled).toBe(false);
+  expect(ui.changed().cardDisplay.reply?.flowModes).toBeUndefined();
+  ui.choose('过程详略', 'balanced');
+  expect(await ui.editorProps().onSave(ui.changed())).toBe(true);
+  expect(ui.props.onSave).toHaveBeenCalledTimes(2);
+  expect(ui.props.onSave.mock.calls[1]![0]).toEqual({cardDisplay: null});
 });
