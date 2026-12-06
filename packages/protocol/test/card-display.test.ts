@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {cardDisplayConfigSchema,defaultCardDisplayConfig,interpolate,allowedSlots,DEFAULT_REMINDER_REQUESTED_TEMPLATE} from '../src/card-display.js';
+import {cardDisplayConfigSchema,defaultCardDisplayConfig,interpolate,allowedSlots,DEFAULT_REMINDER_REQUESTED_TEMPLATE,DEFAULT_CARD_PROCESS_DETAIL,processDetailOf} from '../src/card-display.js';
 import {agentSectionSchemas,projectEditableSchemas} from '../src/settings.js';
 
 describe('card display contract',()=>{
@@ -95,5 +95,16 @@ describe('card display contract',()=>{
     expect(cardDisplayConfigSchema.safeParse(config).success).toBe(false);
     custom.template='{{context.percent}}%';
     expect(cardDisplayConfigSchema.safeParse(config).success).toBe(true);
+  });
+  it('supports optional three-tier processDetail defaulting to balanced and rejects unknown tiers',()=>{
+    const config=defaultCardDisplayConfig();
+    expect(processDetailOf(null)).toBe(DEFAULT_CARD_PROCESS_DETAIL);
+    expect(processDetailOf(config)).toBe('balanced');
+    for(const tier of ['compact','balanced','full'] as const){
+      const next={...config,reply:{...config.reply!,processDetail:tier}};
+      const parsed=cardDisplayConfigSchema.parse(next);
+      expect(processDetailOf(parsed)).toBe(tier);
+    }
+    expect(cardDisplayConfigSchema.safeParse({...config,reply:{...config.reply!,processDetail:'verbose'}}).success).toBe(false);
   });
 });

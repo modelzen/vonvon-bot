@@ -15,6 +15,22 @@ function createdCards(): Array<{ id: string; replyTo?: string; replyInThread?: b
   });
 }
 
+const fullCardDisplay = {
+  ...defaultCardDisplay(),
+  reply: { streamText: true, collapseAfterRun: true, processDetail: 'full' as const },
+};
+
+const compactCardDisplay = {
+  ...defaultCardDisplay(),
+  reply: { streamText: true, collapseAfterRun: true, processDetail: 'compact' as const },
+};
+
+async function setupWithDisplay(cardDisplay: ReturnType<typeof defaultCardDisplay>) {
+  const ctx = await setup('multi', { preferences: { cardDisplay } });
+  fake.project!.presentation = { cardDisplay };
+  return ctx;
+}
+
 describe('runtime capacity-driven card continuation (#798)', () => {
   let current: Awaited<ReturnType<typeof setup>> | undefined;
   afterEach(async () => {
@@ -23,7 +39,7 @@ describe('runtime capacity-driven card continuation (#798)', () => {
   });
 
   it('rolls over long process across continuation cards in the same topic and keeps final answer whole on one card', async () => {
-    current = await setup('multi');
+    current = await setupWithDisplay(fullCardDisplay);
     let cardSeq = 0;
     fake.createCard.mockImplementation(async () => `card-${String(++cardSeq)}`);
 
@@ -92,7 +108,7 @@ describe('runtime capacity-driven card continuation (#798)', () => {
   });
 
   it('acceptance example: moves a complete command to the continuation card when remaining space cannot hold it', async () => {
-    current = await setup('multi');
+    current = await setupWithDisplay(fullCardDisplay);
     let cardSeq = 0;
     fake.createCard.mockImplementation(async () => `card-${String(++cardSeq)}`);
 
@@ -269,7 +285,7 @@ describe('runtime capacity-driven card continuation (#798)', () => {
   });
 
   it('composes capacity rollover with mid-run steer cleanly', async () => {
-    current = await setup('multi');
+    current = await setupWithDisplay(fullCardDisplay);
     let cardSeq = 0;
     fake.createCard.mockImplementation(async () => `card-${String(++cardSeq)}`);
 
@@ -335,7 +351,7 @@ describe('runtime capacity-driven card continuation (#798)', () => {
   });
 
   it('survives a transient continuation card creation failure and still delivers remaining content at terminal', async () => {
-    current = await setup('multi');
+    current = await setupWithDisplay(fullCardDisplay);
     let cardSeq = 0;
     let failOnce = true;
     fake.createCard.mockImplementation(async () => {
@@ -371,7 +387,7 @@ describe('runtime capacity-driven card continuation (#798)', () => {
   });
 
   it('rolls over by component budget when many tiny commands exceed 180 tags even at small byte size', async () => {
-    current = await setup('multi');
+    current = await setupWithDisplay(fullCardDisplay);
     let cardSeq = 0;
     fake.createCard.mockImplementation(async () => `card-${String(++cardSeq)}`);
 
@@ -439,7 +455,7 @@ describe('runtime capacity-driven card continuation (#798)', () => {
   });
 
   it('updates parallel in-flight tools on an earlier frozen card when their results arrive later', async () => {
-    current = await setup('multi');
+    current = await setupWithDisplay(fullCardDisplay);
     let cardSeq = 0;
     fake.createCard.mockImplementation(async () => `card-${String(++cardSeq)}`);
 
@@ -472,5 +488,104 @@ describe('runtime capacity-driven card continuation (#798)', () => {
     expect(json(cards[0]!.finalCard)).toContain('PAR_RES_0');
     expect(combined).toContain('PAR_RES_25');
     expect(combined).toContain('并发全部完成。');
+  });
+
+  it('default balanced tier compacts 55 tiny commands into a single card and preserves failed error output', async () => {
+    current = await setup('multi');
+    let cardSeq = 0;
+    fake.createCard.mockImplementation(async () => `card-${String(++cardSeq)}`);
+
+    const run = thread();
+    fake.backend.resumeThread.mockResolvedValue(run.t);
+
+    await current.orchestrator.onMessage(human('默认均衡档运行 55 个短命令', 'topic-old'));
+    await until(() => expect(run.consumed).toHaveLength(1));
+
+    for (let i = 0; i < 55; i += 1) {
+      run.emit({ type: 'tool_use', itemId: `b_${String(i)}`, kind: 'command', title: `echo BAL_${String(i)}_END` });
+      if (i === 12) {
+        run.emit({ type: 'tool_result', itemId: `b_${String(i)}`, output: 'BAL_FAIL_REASON', exitCode: 1 });
+      } else {
+        run.emit({ type: 'tool_result', itemId: `b_${String(i)}`, output: `BAL_OK_${String(i)}`, exitCode: 0 });
+      }
+    }
+    run.say('均衡档单卡完成。');
+    run.turns[0]!.resolve();
+
+    await until(() => expect(fake.log.info).toHaveBeenCalledWith('card', 'final', expect.anything()));
+
+    const cards = createdCards();
+    expect(cards).toHaveLength(1);
+    const body = json(cards[0]!.finalCard);
+    expect(measureCard(cards[0]!.finalCard).bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+    expect(measureCard(cards[0]!.finalCard).components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
+    expect(body).not.toContain('项过程已省略');
+    expect(body).toContain('BAL_0_END');
+    expect(body).toContain('BAL_54_END');
+    expect(body).toContain('BAL_FAIL_REASON');
+    expect(body).toContain('均衡档单卡完成。');
+  });
+
+  it('compact tier handles 120 heavy commands without spawning process continuation cards and keeps final answer complete', async () => {
+    current = await setupWithDisplay(compactCardDisplay);
+    let cardSeq = 0;
+    fake.createCard.mockImplementation(async () => `card-${String(++cardSeq)}`);
+
+    const run = thread();
+    fake.backend.resumeThread.mockResolvedValue(run.t);
+
+    await current.orchestrator.onMessage(human('精简档超长过程', 'topic-old'));
+    await until(() => expect(run.consumed).toHaveLength(1));
+
+    for (let i = 0; i < 120; i += 1) {
+      run.emit({ type: 'tool_use', itemId: `c_${String(i)}`, kind: 'command', title: `echo CMP_${String(i)}_${'c'.repeat(240)}` });
+      run.emit({ type: 'tool_result', itemId: `c_${String(i)}`, output: i === 5 ? 'CMP_EARLY_ERR' : 'ok', exitCode: i === 5 ? 1 : 0 });
+    }
+    run.say('精简档完整结论，绝不截断。');
+    run.turns[0]!.resolve();
+
+    await until(() => expect(fake.log.info).toHaveBeenCalledWith('card', 'final', expect.anything()));
+
+    const cards = createdCards();
+    expect(cards).toHaveLength(1);
+    const body = json(cards[0]!.finalCard);
+    expect(measureCard(cards[0]!.finalCard).bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+    expect(measureCard(cards[0]!.finalCard).components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
+    expect(body).toContain('精简模式');
+    expect(body).toContain('CMP_EARLY_ERR');
+    expect(body).toContain('CMP_119_');
+    expect(body).toContain('精简档完整结论，绝不截断。');
+  });
+
+  it('running-only tools display never spawns empty frozen cards during a long live run', async () => {
+    const runningOnlyDisplay = {
+      ...defaultCardDisplay(),
+      reply: { streamText: true, collapseAfterRun: true, processDetail: 'full' as const },
+      blocks: defaultCardDisplay().blocks.map(b =>
+        b.kind === 'tools' || b.kind === 'thinking' ? { ...b, mode: 'running' as const } : b,
+      ),
+    };
+    current = await setupWithDisplay(runningOnlyDisplay);
+    let cardSeq = 0;
+    fake.createCard.mockImplementation(async () => `card-${String(++cardSeq)}`);
+
+    const run = thread();
+    fake.backend.resumeThread.mockResolvedValue(run.t);
+
+    await current.orchestrator.onMessage(human('仅执行中展示工具', 'topic-old'));
+    await until(() => expect(run.consumed).toHaveLength(1));
+
+    for (let i = 0; i < 40; i += 1) {
+      run.emit({ type: 'tool_use', itemId: `ro_${String(i)}`, kind: 'command', title: `echo RO_${String(i)}_${'r'.repeat(700)}` });
+      run.emit({ type: 'tool_result', itemId: `ro_${String(i)}`, output: 'ok', exitCode: 0 });
+    }
+    run.say('只留干净最终答复。');
+    run.turns[0]!.resolve();
+
+    await until(() => expect(fake.log.info).toHaveBeenCalledWith('card', 'final', expect.anything()));
+
+    const cards = createdCards();
+    expect(cards).toHaveLength(1);
+    expect(json(cards[0]!.finalCard)).toContain('只留干净最终答复。');
   });
 });

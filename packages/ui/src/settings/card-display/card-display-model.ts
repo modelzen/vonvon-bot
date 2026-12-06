@@ -1,10 +1,10 @@
 import type {CardJson, CardNode} from './FeishuCardPreview';
 import {previewFrames, previewLayoutInputs} from './card-preview-frames';
 
-import {CARD_DISPLAY_REMINDER_EID, allowedSlots, compileCardDisplay, contextRulesFor, defaultCardDisplay, interpolate, isShown, modeNames, slotNames, variablesFor} from '@vonvon/protocol';
-import type {CardBlock, CardDisplayDraft, CardSlot, ContextRules, DisplayMode, BlockKind, CardDisplayLayoutParts, CardDisplayValues} from '@vonvon/protocol';
-export {allowedSlots, contextRulesFor, defaultCardDisplay, interpolate, isShown, modeNames, slotNames, variablesFor} from '@vonvon/protocol';
-export type {CardBlock, CardDisplayDraft, CardSlot, ContextRules, DisplayMode, BlockKind} from '@vonvon/protocol';
+import {CARD_DISPLAY_REMINDER_EID, DEFAULT_CARD_PROCESS_DETAIL, allowedSlots, compileCardDisplay, contextRulesFor, defaultCardDisplay, interpolate, isShown, modeNames, processDetailNames, processDetailOf, slotNames, variablesFor} from '@vonvon/protocol';
+import type {CardBlock, CardDisplayDraft, CardProcessDetail, CardSlot, ContextRules, DisplayMode, BlockKind, CardDisplayLayoutParts, CardDisplayValues} from '@vonvon/protocol';
+export {DEFAULT_CARD_PROCESS_DETAIL, allowedSlots, contextRulesFor, defaultCardDisplay, interpolate, isShown, modeNames, processDetailNames, processDetailOf, slotNames, variablesFor} from '@vonvon/protocol';
+export type {CardBlock, CardDisplayDraft, CardProcessDetail, CardSlot, ContextRules, DisplayMode, BlockKind} from '@vonvon/protocol';
 
 export type PreviewFrame = 'thinking' | 'tool' | 'streaming' | 'done';
 /** Older saved cards gain the editor handle without causing a write until the user changes it. */
@@ -19,10 +19,20 @@ export type CardDisplayEditorPatch = Partial<CompletionReminderDraft> & {cardDis
 export const defaultCompletionReminder = (): CompletionReminderDraft => ({completionMode:'failures', longTaskMinutes:3, completionTemplate:null});
 export type CardDisplaySnapshot = Partial<CompletionReminderDraft> & {saved?: CardDisplayDraft | null; revision: string};
 export const cardDisplayEditorBaseline = (snapshot: CardDisplaySnapshot): CardDisplayEditorDraft => ({cardDisplay:withReminderBlock(snapshot.saved ?? defaultCardDisplay()), completionMode:snapshot.completionMode ?? defaultCompletionReminder().completionMode, longTaskMinutes:snapshot.longTaskMinutes ?? defaultCompletionReminder().longTaskMinutes, completionTemplate:snapshot.completionTemplate ?? null});
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
 export function cardDisplayEditorPatch(value: CardDisplayEditorDraft, baseline: CardDisplayEditorDraft): CardDisplayEditorPatch {
   const patch: CardDisplayEditorPatch = {};
   const cardDisplay = cardDisplaySaveValue(value.cardDisplay);
-  if (value.resetReminder || JSON.stringify(cardDisplay) !== JSON.stringify(cardDisplaySaveValue(baseline.cardDisplay))) patch.cardDisplay = cardDisplay;
+  if (value.resetReminder || canonicalJson(cardDisplay) !== canonicalJson(cardDisplaySaveValue(baseline.cardDisplay))) patch.cardDisplay = cardDisplay;
   // Preserve inherited reminder fields unless the user actually edits them.
   if (value.resetReminder || value.completionMode !== baseline.completionMode) patch.completionMode = value.completionMode;
   if (value.resetReminder || value.longTaskMinutes !== baseline.longTaskMinutes) patch.longTaskMinutes = value.longTaskMinutes;
@@ -31,7 +41,19 @@ export function cardDisplayEditorPatch(value: CardDisplayEditorDraft, baseline: 
 }
 export type CardDisplayConflictSnapshot = CardDisplaySnapshot & {parentRevisionAtConflict: string};
 export const currentCardDisplaySnapshot = (current: CardDisplaySnapshot, conflict?: CardDisplayConflictSnapshot): CardDisplaySnapshot => conflict && current.revision === conflict.parentRevisionAtConflict ? conflict : current;
-export const cardDisplaySaveValue = (draft: CardDisplayDraft): CardDisplayDraft | null => {const normalized = withReminderBlock(draft); return JSON.stringify(normalized) === JSON.stringify(defaultCardDisplay()) ? null : normalized;};
+function normalizeReplyForSave(draft: CardDisplayDraft): CardDisplayDraft {
+  const normalized = withReminderBlock(draft);
+  const reply = normalized.reply;
+  if (!reply) return normalized;
+  const dropDetail = reply.processDetail === DEFAULT_CARD_PROCESS_DETAIL;
+  const dropFlowModes = reply.streamText !== false && reply.flowModes !== undefined;
+  if (!dropDetail && !dropFlowModes) return normalized;
+  const nextReply = {...reply};
+  if (dropDetail) delete nextReply.processDetail;
+  if (dropFlowModes) delete nextReply.flowModes;
+  return {...normalized, reply: nextReply};
+}
+export const cardDisplaySaveValue = (draft: CardDisplayDraft): CardDisplayDraft | null => {const normalized = normalizeReplyForSave(draft); return canonicalJson(normalized) === canonicalJson(defaultCardDisplay()) ? null : normalized;};
 export const customScriptCount = (draft: CardDisplayDraft): number => draft.blocks.filter(block => block.kind === 'custom' && block.source === 'script').length;
 export const revisionOnOpen = (hasRetainedDraft: boolean, previousRevision: string, currentRevision: string): string => hasRetainedDraft ? previousRevision : currentRevision;
 export function customBlock(index: number): CardBlock {
@@ -171,6 +193,43 @@ function tagPreview(card: CardJson, base: CardJson, config: CardDisplayDraft, in
   return card;
 }
 
+function compactToolMarkdown(content: string, originalHeader: string): string {
+  const withoutOutput = content.replace(/\n\n\*\*输出\*\*\n```[\s\S]*?```/u, '');
+  const withHeader = withoutOutput.replace(/^\*\*命令\*\*\n/u, `**${originalHeader}**\n\n`);
+  return withHeader === withoutOutput ? `**${originalHeader}**\n\n${withoutOutput}` : withHeader;
+}
+
+function applyCompactToolPreview(card: CardJson): CardJson {
+  let changed = false;
+  const elements = card.body.elements.map(node => {
+    if (node.preview_slot !== 'process' || node.tag !== 'collapsible_panel' || !Array.isArray(node.elements)) return node;
+    let innerChanged = false;
+    const nextInner = (node.elements as CardNode[]).map(child => {
+      if (child.preview_component !== 'tools' || child.tag !== 'collapsible_panel') return child;
+      const header = record(child.header);
+      const title = record(header.title);
+      const origHeader = typeof title.content === 'string' ? title.content : "<font color='grey'>操作</font>";
+      const childElements = nodes(child.elements).map(el => {
+        if (el.tag !== 'markdown' || typeof el.content !== 'string') return el;
+        return {...el, content: compactToolMarkdown(el.content, origHeader), margin: '0px 0px 0px 0px'};
+      });
+      innerChanged = true;
+      return {
+        ...child,
+        header: {
+          ...header,
+          title: {...title, content: "<font color='grey'>1 项操作</font>"},
+        },
+        elements: childElements,
+      };
+    });
+    if (!innerChanged) return node;
+    changed = true;
+    return {...node, elements: nextInner};
+  });
+  return changed ? {...card, body: {...card.body, elements}} : card;
+}
+
 /** Apply the same native layout compiler as production, then add editor-only hit targets. */
 export function composeCard(base: CardJson, draft: CardDisplayDraft, frame: PreviewFrame, _editing: boolean, usage?: number, layout: PreviewLayoutInput = previewLayoutInputs[frame]): CardJson {
   const values: CardDisplayValues = structuredClone(layout.values);
@@ -180,7 +239,8 @@ export function composeCard(base: CardJson, draft: CardDisplayDraft, frame: Prev
     try {scriptValues[block.id] = record(JSON.parse(block.sample));} catch {scriptValues[block.id] = {};}
   }
   const card = compileCardDisplay(base, draft, {phase: frame === 'done' ? 'done' : 'running', values, parts: layout.parts, scriptValues}) as CardJson;
-  return tagPreview(card, base, draft, layout, frame, values, scriptValues);
+  const tagged = tagPreview(card, base, draft, layout, frame, values, scriptValues);
+  return processDetailOf(draft) === 'compact' ? applyCompactToolPreview(tagged) : tagged;
 }
 export function safeComposeCard(base: CardJson, draft: CardDisplayDraft, frame: PreviewFrame, usage?: number, layout: PreviewLayoutInput = previewLayoutInputs[frame], fallback?: CardJson): {card: CardJson; error?: string} {
   try {return {card: composeCard(base,draft,frame,false,usage,layout)};}
