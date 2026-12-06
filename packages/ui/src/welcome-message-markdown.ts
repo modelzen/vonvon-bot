@@ -119,11 +119,7 @@ function serializeTextNode(node: JSONContent): string {
   }
   if (href && isSafeLinkHref(href)) {
     const destination = formatLinkDestination(href);
-    if (raw.trim() === href && !hasBold && !hasItalic && !hasCode && destination === href) {
-      out = href;
-    } else {
-      out = `[${out}](${destination})`;
-    }
+    out = `[${out}](${destination})`;
   }
   return out;
 }
@@ -157,7 +153,23 @@ function serializeParagraphLines(nodes: readonly JSONContent[] | undefined): str
   return rendered;
 }
 
+function listHasAnyContent(node: JSONContent): boolean {
+  const items = Array.isArray(node.content) ? node.content : [];
+  for (const item of items) {
+    if (item.type !== 'listItem' || !Array.isArray(item.content)) continue;
+    for (const child of item.content) {
+      if (child.type === 'paragraph') {
+        if (serializeParagraphLines(child.content).some(line => line.trim().length > 0)) return true;
+      } else if (child.type === 'bulletList' || child.type === 'orderedList') {
+        if (listHasAnyContent(child)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 function serializeList(node: JSONContent, ordered: boolean, baseIndent: string): string {
+  if (!listHasAnyContent(node)) return '';
   const start =
     ordered && typeof node.attrs?.start === 'number' && Number.isInteger(node.attrs.start) && node.attrs.start > 0
       ? node.attrs.start
@@ -189,10 +201,9 @@ function serializeList(node: JSONContent, ordered: boolean, baseIndent: string):
       }
     }
 
-    const hasContent = segments.some(
-      segment => segment.kind === 'list' || segment.lines.some(line => line.trim().length > 0),
-    );
-    if (!hasContent) return;
+    if (!segments.length) {
+      segments.push({ kind: 'paragraph', lines: [''] });
+    }
 
     const itemLines: string[] = [];
     let firstSegment = true;
@@ -363,27 +374,6 @@ function parseLinkDestination(input: string, openParenIndex: number): { href: st
   return null;
 }
 
-function scanBareUrl(input: string, startIndex: number): string {
-  let i = startIndex;
-  let parenDepth = 0;
-  while (i < input.length) {
-    const ch = input[i]!;
-    if (/[\s<>[\]\x00-\x1f]/.test(ch)) break;
-    if (ch === '(') {
-      parenDepth++;
-    } else if (ch === ')') {
-      if (parenDepth === 0) break;
-      parenDepth--;
-    }
-    i++;
-  }
-  let url = input.slice(startIndex, i);
-  while (/[.,;:!?。，；：！？]$/.test(url)) {
-    url = url.slice(0, -1);
-  }
-  return url;
-}
-
 function findEmphasisClose(input: string, startIndex: number, delimiterLen: number): number {
   let i = startIndex;
   while (i < input.length) {
@@ -420,7 +410,7 @@ function findEmphasisClose(input: string, startIndex: number, delimiterLen: numb
 }
 
 /**
- * Parse inline Markdown (`code`, `[label](url)`, bare `https://...`, `***both***`, `**bold**`,
+ * Parse inline Markdown (`code`, `[label](url)`, `***both***`, `**bold**`,
  * `*italic*`, and CommonMark backslash escapes) into Tiptap inline nodes.
  */
 function parseInlineMarkdown(input: string, inheritedMarks: readonly Mark[] = [], insideLink = false): JSONContent[] {
@@ -471,17 +461,7 @@ function parseInlineMarkdown(input: string, inheritedMarks: readonly Mark[] = []
       }
     }
 
-    // 4. Bare HTTP(S) URL autolink.
-    if (!insideLink && (input.startsWith('https://', i) || input.startsWith('http://', i))) {
-      const url = scanBareUrl(input, i);
-      if (url && isSafeLinkHref(url)) {
-        pushText(out, url, [...inheritedMarks, { type: 'link', attrs: { href: url } }]);
-        i += url.length;
-        continue;
-      }
-    }
-
-    // 5. Emphasis (`***bold+italic***`, `**bold**`, `*italic*`).
+    // 4. Emphasis (`***bold+italic***`, `**bold**`, `*italic*`).
     if (ch === '*') {
       let run = 0;
       while (i + run < input.length && input[i + run] === '*') run++;
@@ -547,6 +527,28 @@ function appendLineToParagraph(paragraph: JSONContent, line: string): void {
   if (!Array.isArray(paragraph.content)) paragraph.content = [];
   if (paragraph.content.length > 0) paragraph.content.push({ type: 'hardBreak' });
   paragraph.content.push(...parseInlineMarkdown(line));
+}
+
+function stripIndentColumns(line: string, columns: number): string {
+  let col = 0;
+  let index = 0;
+  while (index < line.length && col < columns) {
+    const ch = line[index]!;
+    if (ch === ' ') {
+      col += 1;
+      index += 1;
+    } else if (ch === '\t') {
+      const step = 4 - (col % 4);
+      if (col + step > columns) {
+        return ' '.repeat(col + step - columns) + line.slice(index + 1);
+      }
+      col += step;
+      index += 1;
+    } else {
+      break;
+    }
+  }
+  return line.slice(index);
 }
 
 function measureIndent(line: string): { indent: number; rest: string } {
@@ -711,20 +713,22 @@ export function markdownToWelcomeDoc(raw: string): JSONContent {
 
     if (targetDepth >= 0) {
       listStack.length = targetDepth + 1;
-      const item = listStack[targetDepth]!.items[listStack[targetDepth]!.items.length - 1]!;
+      const frame = listStack[targetDepth]!;
+      const item = frame.items[frame.items.length - 1]!;
+      const continuation = stripIndentColumns(line, frame.lastItemContentIndent);
       if (!Array.isArray(item.content)) item.content = [];
       const lastChild = item.content[item.content.length - 1];
       if (!sawBlankLine && lastChild?.type === 'paragraph') {
-        appendLineToParagraph(lastChild, rest);
+        appendLineToParagraph(lastChild, continuation);
       } else {
-        item.content.push(paragraphNode([rest]));
+        item.content.push(paragraphNode([continuation]));
       }
       sawBlankLine = false;
       continue;
     }
 
     closeAllLists();
-    paragraphLines.push(rest);
+    paragraphLines.push(paragraphLines.length ? line : rest);
     sawBlankLine = false;
   }
 

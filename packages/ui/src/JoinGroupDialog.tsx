@@ -24,7 +24,7 @@ import {SETUP_PROVIDERS, isAcpTool, providerInstalled, providerNames, providerUs
 const createLazyWelcomeEditor = () => lazy(() => import('./WelcomeMessageEditor'));
 let WelcomeMessageEditor = createLazyWelcomeEditor();
 
-class WelcomeEditorBoundary extends Component<
+export class WelcomeEditorBoundary extends Component<
   {children: ReactNode; onError: () => void; onRetry: () => void; onSwitchSilent: () => void},
   {failed: boolean}
 > {

@@ -49,12 +49,14 @@ function normalizeDoc(node: JSONContent): JSONContent {
   return out;
 }
 
-/** Validate a doc against the real ProseMirror schema, serialize to Markdown, and re-parse back. */
+/** Validate a doc against the real ProseMirror schema (`.check()`), serialize to Markdown, and re-parse back. */
 function roundTripDoc(doc: JSONContent): { markdown: string; reparsed: JSONContent } {
   const pmBefore = editorSchema.nodeFromJSON(doc);
+  pmBefore.check();
   const markdown = welcomeDocToMarkdown(pmBefore.toJSON());
   const reparsed = markdownToWelcomeDoc(markdown);
   const pmAfter = editorSchema.nodeFromJSON(reparsed);
+  pmAfter.check();
   return { markdown, reparsed: normalizeDoc(pmAfter.toJSON()) };
 }
 
@@ -68,21 +70,23 @@ describe('welcome-message-markdown', () => {
           const md = buildDefaultWelcomeMessage({ conversation, noMention, provider });
           const doc = markdownToWelcomeDoc(md);
           const pmDoc = editorSchema.nodeFromJSON(doc);
+          pmDoc.check();
           const out = welcomeDocToMarkdown(pmDoc.toJSON());
           expect(out).toBe(md);
-          expect(normalizeDoc(editorSchema.nodeFromJSON(markdownToWelcomeDoc(out)).toJSON())).toEqual(
-            normalizeDoc(pmDoc.toJSON()),
-          );
+          const pmAfter = editorSchema.nodeFromJSON(markdownToWelcomeDoc(out));
+          pmAfter.check();
+          expect(normalizeDoc(pmAfter.toJSON())).toEqual(normalizeDoc(pmDoc.toJSON()));
         }
       }
     }
   });
 
-  it('escapes unmarked plain text so WYSIWYG text never turns into unintended Markdown formatting', () => {
+  it('escapes unmarked plain text (including URLs with _ or *) so WYSIWYG text round-trips losslessly without marks', () => {
     const doc: JSONContent = {
       type: 'doc',
       content: [
         { type: 'paragraph', content: [{ type: 'text', text: 'a*b*c and _foo_ and `raw` and ~~no~~ and c:\\path' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: '欢迎 https://example.com/a_b 和 https://example.com/a*b*c' }] },
         { type: 'paragraph', content: [{ type: 'text', text: '[not a link](https://example.com/x) and [brackets]' }] },
         { type: 'paragraph', content: [{ type: 'text', text: '- literal dash line' }] },
         { type: 'paragraph', content: [{ type: 'text', text: '1. literal number line' }] },
@@ -98,19 +102,11 @@ describe('welcome-message-markdown', () => {
     expect(markdown).toContain('\\# literal hash');
     expect(markdown).toContain('\\> literal quote');
 
-    // Paragraph 0: single plain text node with NO marks.
-    expect(reparsed.content?.[0]).toEqual({
-      type: 'paragraph',
-      content: [{ type: 'text', text: 'a*b*c and _foo_ and `raw` and ~~no~~ and c:\\path' }],
-    });
-    // Literal block markers remain plain paragraphs, never lists or headings.
-    expect(reparsed.content?.[2]).toEqual({ type: 'paragraph', content: [{ type: 'text', text: '- literal dash line' }] });
-    expect(reparsed.content?.[3]).toEqual({ type: 'paragraph', content: [{ type: 'text', text: '1. literal number line' }] });
-    expect(reparsed.content?.[4]).toEqual({ type: 'paragraph', content: [{ type: 'text', text: '# literal hash and > quote' }] });
-    expect(reparsed.content?.[5]).toEqual({ type: 'paragraph', content: [{ type: 'text', text: '> literal quote' }] });
+    // Every single unmarked paragraph round-trips to the exact same single unmarked text node.
+    expect(reparsed).toEqual(normalizeDoc(doc));
   });
 
-  it('preserves nested lists, ordered marker widths, hard breaks, and multi-paragraph list items', () => {
+  it('preserves nested lists, ordered marker widths, empty list items, hard breaks, and multi-paragraph list items', () => {
     const doc: JSONContent = {
       type: 'doc',
       content: [
@@ -161,7 +157,7 @@ describe('welcome-message-markdown', () => {
                   content: [
                     { type: 'text', text: 'line1' },
                     { type: 'hardBreak' },
-                    { type: 'text', text: 'line2' },
+                    { type: 'text', text: '  indented line2' },
                     { type: 'hardBreak' },
                     { type: 'text', text: '- literal dash after break' },
                   ],
@@ -177,6 +173,14 @@ describe('welcome-message-markdown', () => {
             },
           ],
         },
+        {
+          type: 'orderedList',
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'first' }] }] },
+            { type: 'listItem', content: [{ type: 'paragraph' }] },
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'third' }] }] },
+          ],
+        },
       ],
     };
 
@@ -188,16 +192,20 @@ describe('welcome-message-markdown', () => {
       '    10. ten',
       '        - under ten',
       '- line1',
-      '  line2',
+      '    indented line2',
       '  \\- literal dash after break',
       '- para1',
       '',
       '  para2',
+      '',
+      '1. first',
+      '2.',
+      '3. third',
     ].join('\n'));
     expect(reparsed).toEqual(normalizeDoc(doc));
   });
 
-  it('round-trips inline code containing backticks, padded spaces, and links with parentheses accurately', () => {
+  it('round-trips inline code with backticks and links with brackets, parens, underscores, or adjacent formatting', () => {
     const doc: JSONContent = {
       type: 'doc',
       content: [
@@ -221,9 +229,24 @@ describe('welcome-message-markdown', () => {
             { type: 'text', text: ' and ' },
             {
               type: 'text',
-              text: 'https://example.com/wiki/Foo_(bar)',
-              marks: [{ type: 'link', attrs: { href: 'https://example.com/wiki/Foo_(bar)' } }],
+              text: 'https://example.com/a[b]',
+              marks: [{ type: 'link', attrs: { href: 'https://example.com/a[b]' } }],
             },
+            { type: 'text', text: ' and ' },
+            {
+              type: 'text',
+              text: 'https://example.com/a_b',
+              marks: [{ type: 'link', attrs: { href: 'https://example.com/a_b' } }],
+            },
+          ],
+        },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'https://example.com', marks: [{ type: 'link', attrs: { href: 'https://example.com' } }] },
+            { type: 'text', text: 'bold', marks: [{ type: 'bold' }] },
+            { type: 'text', text: 'https://example.com', marks: [{ type: 'link', attrs: { href: 'https://example.com' } }] },
+            { type: 'text', text: 'cmd', marks: [{ type: 'code' }] },
           ],
         },
       ],
@@ -234,6 +257,8 @@ describe('welcome-message-markdown', () => {
     expect(markdown).toContain('`` `wrapped` ``');
     expect(markdown).toContain('[docs](https://example.com/a(b))');
     expect(markdown).toContain('[unbalanced](https://example.com/a\\)b)');
+    expect(markdown).toContain('[https://example.com/a\\[b\\]](https://example.com/a[b])');
+    expect(markdown).toContain('[https://example.com](https://example.com)**bold**');
     expect(reparsed).toEqual(normalizeDoc(doc));
   });
 
@@ -282,8 +307,14 @@ describe('welcome-message-markdown', () => {
     expect(serializedUnsafe).toBe('click');
   });
 
-  it('handles blank input and empty documents cleanly', () => {
+  it('returns empty string for completely empty docs and all-empty lists so blank validation still triggers', () => {
     expect(welcomeDocToMarkdown({ type: 'doc', content: [{ type: 'paragraph' }] })).toBe('');
+    expect(
+      welcomeDocToMarkdown({
+        type: 'doc',
+        content: [{ type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph' }] }] }],
+      }),
+    ).toBe('');
     expect(welcomeDocToMarkdown(null)).toBe('');
     expect(markdownToWelcomeDoc('   \n  ')).toEqual({ type: 'doc', content: [{ type: 'paragraph' }] });
   });

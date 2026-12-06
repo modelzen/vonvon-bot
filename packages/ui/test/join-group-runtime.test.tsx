@@ -2,7 +2,7 @@ import {beforeEach, expect, it, vi} from 'vitest';
 import {isValidElement, type ReactElement, type ReactNode} from 'react';
 import {agentSchema, desktopSnapshotSchema, type ToolState, type DirectoryReply} from '@vonvon/protocol';
 import {RpcError} from '@vonvon/client/browser';
-import {JoinGroupDialog} from '../src/JoinGroupDialog';
+import {JoinGroupDialog, WelcomeEditorBoundary} from '../src/JoinGroupDialog';
 import {DirectorySearchStep} from '../src/DirectorySearchStep';
 
 const harness = vi.hoisted(() => ({
@@ -428,4 +428,22 @@ it('defaults to silent onboarding (omitting welcomeMessage) and sends optional e
     const call = (bind ? harness.client.run : harness.client.collaboration).mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(call.welcomeMessage).toBe('欢迎加入 **海外项目群**\n- 直接 @ 我');
   }
+
+  // 3. Exercise WelcomeEditorBoundary error fallback, retry, and switch-silent actions directly.
+  const onError = vi.fn();
+  const onRetry = vi.fn();
+  const onSwitchSilent = vi.fn();
+  const boundary = new WelcomeEditorBoundary({children: 'child', onError, onRetry, onSwitchSilent});
+  expect(boundary.render()).toBe('child');
+  expect(WelcomeEditorBoundary.getDerivedStateFromError()).toEqual({failed: true});
+  boundary.state = {failed: true};
+  boundary.setState = vi.fn((next: unknown) => { Object.assign(boundary.state, next); });
+  boundary.componentDidCatch();
+  expect(onError).toHaveBeenCalledOnce();
+  const fallbackNodes = nodes(boundary.render());
+  fallbackNodes.find(node => node.props.children === '重试')!.props.onClick();
+  expect(boundary.state.failed).toBe(false);
+  expect(onRetry).toHaveBeenCalledOnce();
+  fallbackNodes.find(node => node.props.children === '切换为不发送')!.props.onClick();
+  expect(onSwitchSilent).toHaveBeenCalledOnce();
 });
