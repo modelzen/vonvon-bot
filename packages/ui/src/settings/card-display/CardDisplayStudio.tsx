@@ -10,7 +10,7 @@ import {AgentAvatar} from '../../AgentAvatar';
 import {settingAnchor} from '../../search';
 import {FeishuCardPreview, FeishuContentSample, type CardNode} from './FeishuCardPreview';
 import {previewFrames, toolPreviewFrames, streamingPreviewFrames, toolPreviewFramesNonManual, streamingPreviewFramesNonManual, previewLayoutInputs, toolPreviewLayoutInputs, toolPreviewLayoutInputsNonManual, streamingLayoutInputs, streamingLayoutInputsNonManual, toolPreviewFramesRequested, toolPreviewLayoutInputsRequested, streamingPreviewFramesRequested, streamingLayoutInputsRequested, subagentPreviewFrames, subagentPreviewFramesNonManual, subagentPreviewFramesRequested, subagentPreviewLayoutInputs, subagentPreviewLayoutInputsNonManual, subagentPreviewLayoutInputsRequested} from './card-preview-frames';
-import {allowedSlots, streamPreviewCard, streamPreviewLength, withReminderBlock, cardDisplayEditorBaseline, cardDisplayEditorPatch, composeCard, defaultCompletionReminder, contextRulesFor, currentCardDisplaySnapshot, customBlock, customScriptCount, defaultCardDisplay, interpolate, revisionOnOpen, safeComposeCard, variableData, variablesFor, type CardBlock, type CardDisplayConflictSnapshot, type CardDisplayDraft, type CardDisplayEditorDraft, type CardDisplayEditorPatch, type CompletionReminderDraft, type CardSlot, type ContextRules, type DisplayMode, type PreviewFrame} from './card-display-model';
+import {DEFAULT_CARD_PROCESS_DETAIL, allowedSlots, streamPreviewCard, streamPreviewLength, withReminderBlock, cardDisplayEditorBaseline, cardDisplayEditorPatch, composeCard, defaultCompletionReminder, contextRulesFor, currentCardDisplaySnapshot, customBlock, customScriptCount, defaultCardDisplay, interpolate, processDetailNames, processDetailOf, revisionOnOpen, safeComposeCard, variableData, variablesFor, type CardBlock, type CardDisplayConflictSnapshot, type CardDisplayDraft, type CardDisplayEditorDraft, type CardDisplayEditorPatch, type CardProcessDetail, type CompletionReminderDraft, type CardSlot, type ContextRules, type DisplayMode, type PreviewFrame} from './card-display-model';
 import './card-display-studio.css';
 import {completionPreviewText} from './completion-preview';
 
@@ -41,6 +41,8 @@ export function CardDisplayEntry(props: EntryProps) {
   const baseline = cardDisplayEditorBaseline(working);
   const defaults = defaultCompletionReminder();
   const isDefault = working.saved == null && baseline.completionMode === defaults.completionMode && baseline.longTaskMinutes === defaults.longTaskMinutes && baseline.completionTemplate === null;
+  const savedDetail = processDetailOf(working.saved);
+  const customDetailSuffix = working.saved?.reply?.processDetail && savedDetail !== DEFAULT_CARD_PROCESS_DETAIL ? `（过程详略：${processDetailNames[savedDetail]}）` : '';
   function noteConflict(reply: SettingsReply) {
     if (reply.kind !== 'saved' || reply.result.kind !== 'conflict') return;
     const current = reply.result.current.value;
@@ -56,7 +58,7 @@ export function CardDisplayEntry(props: EntryProps) {
   async function save(value: CardDisplayEditorDraft): Promise<boolean> {
     const patch = cardDisplayEditorPatch(value, editBaseline.current);
     if (!Object.keys(patch).length) {setDraft(undefined); setOpen(false); setError(undefined); setConflictCurrent(undefined); setConflicted(false); return true;}
-    const parsed = cardDisplayConfigSchema.safeParse(value.cardDisplay);
+    const parsed = cardDisplayConfigSchema.safeParse(patch.cardDisplay ?? value.cardDisplay);
     if (!parsed.success) {setError(parsed.error.issues.map(issue => `${issue.path.join('.')}：${issue.message}`).join('；')); return false;}
     if (!Number.isInteger(value.longTaskMinutes) || value.longTaskMinutes < 1 || value.longTaskMinutes > 1440) {setError('长任务分钟数请填写 1 到 1440 的整数。'); return false;}
     const template = completionTemplateSchema.nullable().safeParse(value.completionTemplate);
@@ -79,7 +81,7 @@ export function CardDisplayEntry(props: EntryProps) {
   if (open) return <CardDisplayPage {...props} initial={(draft ?? editBaseline.current).cardDisplay} initialReminder={draft ?? editBaseline.current} onDraftChange={setDraft} onSave={save} onClose={() => setOpen(false)} saveError={error} onDiscardConflict={conflicted ? discardConflictedDraft : undefined}/>;
   return <>
     <SettingsGroup label="回复样式" id={settingAnchor('回复样式')} footer={props.readonlyMessage}>
-      <SettingsRow title="回复卡片样式" description={isDefault ? `${props.scopeLabel}使用旧版默认展示与完成提醒` : `${props.scopeLabel}已自定义；可调整卡片样式与完成提醒`} trailing={<Button className="cds-entry-button" size="sm" disabled={props.readonly || Boolean(props.readonlyMessage)} onClick={() => {setError(undefined); if (!draft) editBaseline.current = structuredClone(baseline); setEditRevision(revisionOnOpen(Boolean(draft), editRevision, working.revision)); setOpen(true);}}>自定义<ChevronRight size={13}/></Button>}/>
+      <SettingsRow title="回复卡片样式" description={isDefault ? `${props.scopeLabel}使用旧版默认展示与完成提醒` : `${props.scopeLabel}已自定义${customDetailSuffix}；可调整卡片样式与完成提醒`} trailing={<Button className="cds-entry-button" size="sm" disabled={props.readonly || Boolean(props.readonlyMessage)} onClick={() => {setError(undefined); if (!draft) editBaseline.current = structuredClone(baseline); setEditRevision(revisionOnOpen(Boolean(draft), editRevision, working.revision)); setOpen(true);}}>自定义<ChevronRight size={13}/></Button>}/>
       {error && <p className="cds-save-error" role="alert">{error}</p>}
       {conflicted && <div className="cds-conflict-recovery"><Button size="sm" onClick={discardConflictedDraft}>使用最新设置并放弃草稿</Button></div>}
     </SettingsGroup>
@@ -295,6 +297,17 @@ export function CardDisplayPage({initial, initialReminder, onDraftChange, onSave
     }
     edit({...draft, blocks, reply});
   }
+  function setProcessDetail(value: CardProcessDetail) {
+    const baseReply = {streamText: true, collapseAfterRun: true, ...draft.reply};
+    const nextReply = value === DEFAULT_CARD_PROCESS_DETAIL
+      ? (({processDetail: _omitted, ...rest}) => rest)(baseReply)
+      : {...baseReply, processDetail: value};
+    edit({...draft, reply: nextReply});
+    if (draft.reply?.streamText !== false && (frame === 'done' || frame === 'thinking')) {
+      const streamingIdx = scenes.findIndex(item => item.frame === 'streaming');
+      if (streamingIdx >= 0) setTick(prev => Math.floor(prev / scenes.length) * scenes.length + streamingIdx);
+    }
+  }
   function select(id: string) {
     const target = draft.blocks.find(item => item.id === id);
     if (!target) return;
@@ -417,6 +430,20 @@ export function CardDisplayPage({initial, initialReminder, onDraftChange, onSave
     pointerCleanup.current = cleanup;
   }
 
+  const processDetail = processDetailOf(draft);
+  const toolsBlock = draft.blocks.find(item => item.kind === 'tools');
+  const thinkingBlock = draft.blocks.find(item => item.kind === 'thinking');
+  const processContentHidden = (toolsBlock?.mode === 'off') && (thinkingBlock?.mode === 'off');
+  const processDetailDisabled = draft.reply?.streamText === false || processContentHidden;
+  const processDetailNote = draft.reply?.streamText === false
+    ? '完成后输出时不展示执行过程，此项不生效。'
+    : processContentHidden
+      ? '工具调用与思考内容均已关闭；开启任一项后可调整过程详略。'
+      : processDetail === 'compact'
+        ? '工具始终合并且不保留正常输出，较长思考会截断；过程超限时保留近期步骤与报错，不续过程卡，最终答复仍完整。'
+        : processDetail === 'full'
+          ? '不合并工具、不截断思考与过程说明，每步保留工具输出预览；接近单卡上限即续卡，单条超大内容转附件发送。'
+          : '常规任务保留完整工具输出；接近单卡上限时先合并工具、收起正常输出（保留报错与完整思考），仍超出再续卡，不漏步骤。';
   const contextHidden = block?.kind === 'context' && !findComponent(card.body.elements, block.id);
   const component = block ? findComponent(card.body.elements, block.id) ?? exampleNode(block, block.kind === 'context' ? frame : undefined, usage) : undefined;
   const draggedBlock = draft.blocks.find(item => item.id === dragged);
@@ -432,6 +459,8 @@ export function CardDisplayPage({initial, initialReminder, onDraftChange, onSave
             <Button size="sm" variant="ghost" icon={<Plus size={14}/>} disabled={scriptCount >= 4} title={scriptCount >= 4 ? '最多四个脚本组件，删除一个后可继续添加' : undefined} onClick={addCustom}>自定义组件 {scriptCount}/4</Button>
             <div className="cds-process-settings"><div className="cds-pool-title">回复行为</div><FormField label="输出方式"><SelectControl label="回复输出方式" value={draft.reply?.streamText === false ? 'final' : 'stream'} options={[{value: 'stream', label: '流式输出'}, {value: 'final', label: '完成后输出'}]} onChange={value => setReply('streamText', value === 'stream')}/></FormField>{draft.blocks.filter(item => item.kind === 'tools' || item.kind === 'thinking').map(item => <Toggle key={item.id} label={item.kind === 'tools' ? '显示工具调用' : '显示思考内容'} checked={item.mode !== 'off'} disabled={draft.reply?.streamText === false} onChange={event => patch(item.id, {mode: event.target.checked ? 'always' : 'off'})}/>)}
               <Toggle label="完成后收起过程" checked={draft.reply?.collapseAfterRun !== false} disabled={draft.reply?.streamText === false} onChange={event => setReply('collapseAfterRun', event.target.checked)}/>
+              <FormField label="过程详略"><SelectControl label="过程详略" value={processDetail} disabled={processDetailDisabled} options={[{value:'compact',label:'精简'},{value:'balanced',label:'均衡'},{value:'full',label:'完整'}]} onChange={setProcessDetail}/></FormField>
+              <p className="cds-reminder-note">{processDetailNote}</p>
               <FormField label="完成提醒"><SelectControl label="完成提醒" value={reminder.completionMode} options={[{value:'manual',label:'手动'},{value:'long',label:'长任务'},{value:'failures',label:'失败时'},{value:'always',label:'每次'}]} onChange={completionMode => {edit(draft, {...reminder, completionMode});setReminderRequestedCycle(undefined);if(completionMode === 'manual')setTick(0);}}/></FormField>
               {reminder.completionMode === 'long' && <label className="cds-reminder-threshold">超过<input className="settings-field" type="number" aria-label="长任务分钟数" min={1} max={1440} step={1} value={reminder.longTaskMinutes} onChange={event => edit(draft, {...reminder, longTaskMinutes:Number(event.target.value)})}/>分钟提醒</label>}
               <button type="button" className="cds-reminder-content" onClick={() => setReminderOpen(true)}><span>提醒设置</span><span>{manualReminder ? '按钮与内容' : reminder.completionTemplate === null ? '默认' : '自定义'}<ChevronRight size={13}/></span></button>

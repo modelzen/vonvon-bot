@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { LarkChannel } from '@larksuiteoapi/node-sdk';
+import { processDetailOf } from '@vonvon/protocol';
 import type { AgentEvent } from '../agent/types';
 import {
   CONTINUATION_RESERVE,
@@ -7,6 +8,7 @@ import {
   fitsCardMetrics,
   measureCard,
   tryFitsCard,
+  tryMeasureCard,
   type CardBudget,
   type CardMetrics,
 } from '../card/card-budget';
@@ -27,6 +29,7 @@ import {
   type RunCardState,
 } from '../card/run-card';
 import {
+  PROCESS_BODY_BUDGET,
   createToolOverflowView,
   currentAnswerIndex,
   formatOverflowAttachmentMarkdown,
@@ -57,9 +60,22 @@ const INLINE_FILE_BYTES_PER_LINK = 520;
 const INLINE_FILE_COMPONENTS_PER_LINK = 6;
 /** Headroom kept on frozen cards for finalization notes & icon replacement. */
 const FROZEN_RESERVE: Partial<CardMetrics> = { bytes: 600, components: 6 };
+/** Minimum fraction of a card's capacity that a frozen prefix must occupy before
+ * we pull the rollover boundary backward to an earlier still-running tool. */
+const MIN_EARLY_RUNNING_SPLIT_FILL = 0.45;
+/** Process cards below this utilization threshold when splitting solely to keep
+ * a large trailing text block intact use `'prose'` copy instead of `'capacity'`. */
+const SMALL_PROCESS_SPLIT_THRESHOLD = 0.5;
+const MIN_COMPACT_PROCESS_BUDGET = 4_000;
 
 export type LiveRolloverPlan =
-  | { readonly action: 'keep' }
+  | {
+      readonly action: 'keep';
+      readonly compactProcess?: boolean;
+      readonly keepLatestOnOmit?: boolean;
+      readonly processBodyBudget?: number;
+      readonly omissionReason?: 'compact' | 'running_only';
+    }
   | {
       readonly action: 'rollover_process';
       /** Blocks frozen onto the current card (complete blocks + optional split tail). */
@@ -67,6 +83,10 @@ export type LiveRolloverPlan =
       readonly completedBlocks: readonly Block[];
       readonly partialBlock?: { readonly key: string; readonly kind: 'text' | 'reasoning'; readonly consumedChars: number };
       readonly continued: ContinuationReason;
+      readonly compactProcess?: boolean;
+      readonly keepLatestOnOmit?: boolean;
+      readonly processBodyBudget?: number;
+      readonly omissionReason?: 'compact' | 'running_only';
       readonly oversizedToUpload?: readonly OversizedUploadSpec[];
     }
   | {
@@ -101,6 +121,10 @@ export interface PlannedTerminalCard {
   readonly processOnly: boolean;
   readonly answerOnly: boolean;
   readonly continued?: ContinuationReason;
+  readonly compactProcess?: boolean;
+  readonly keepLatestOnOmit?: boolean;
+  readonly processBodyBudget?: number;
+  readonly omissionReason?: 'compact' | 'running_only';
   /** Answer text to pass to `outboundFiles.prepare` (only on answer/combined cards). */
   readonly answerText: string;
   /** Oversized items referenced by this card that must be uploaded as attachments. */
@@ -164,30 +188,102 @@ function settledAttachmentsOnly(
   return out.size > 0 ? out : undefined;
 }
 
-/** Build a frozen process-only card candidate for budget probing. */
-function fitsFrozenProcessCandidate(
+interface FrozenProcessProbeOpts {
+  readonly extraAttachments?: ReadonlyMap<string, OverflowAttachmentView>;
+  readonly compactProcess?: boolean;
+  readonly keepLatestOnOmit?: boolean;
+  readonly processBodyBudget?: number;
+  readonly omissionReason?: 'compact' | 'running_only';
+  readonly continued?: ContinuationReason;
+}
+
+function buildFrozenProcessCandidate(
   rc: RunCardState,
   blocks: readonly Block[],
-  budget: CardBudget,
-  extraAttachments?: ReadonlyMap<string, OverflowAttachmentView>,
-): boolean {
+  opts: FrozenProcessProbeOpts = {},
+): { candidate: RunCardState; reserve: Partial<CardMetrics> } {
   const runningTools = blocks.filter(b => b.kind === 'tool' && b.tool.status === 'running').length;
   const reserve: Partial<CardMetrics> = {
     bytes: (FROZEN_RESERVE.bytes ?? 0) + Math.min(runningTools * 1_500, 6_000),
     components: FROZEN_RESERVE.components,
   };
+  const bounded = opts.keepLatestOnOmit === true || processDetailOf(rc.cardDisplay) === 'compact';
   const candidate: RunCardState = {
     ...rc,
     rs: { ...rc.rs, blocks: [...blocks], terminal: 'done', footer: null },
     cardKey: undefined,
-    continued: 'capacity',
+    continued: opts.continued ?? 'capacity',
     processOnly: true,
     answerOnly: false,
-    unboundedProcess: true,
+    unboundedProcess: !bounded,
+    compactProcess: opts.compactProcess === true,
+    keepLatestOnOmit: opts.keepLatestOnOmit === true,
+    processBodyBudget: opts.processBodyBudget,
+    omissionReason: opts.omissionReason,
     localFiles: undefined,
-    overflowAttachments: extraAttachments ?? settledAttachmentsOnly(rc.overflowAttachments),
+    overflowAttachments: opts.extraAttachments ?? settledAttachmentsOnly(rc.overflowAttachments),
   };
+  return { candidate, reserve };
+}
+
+/** Build a frozen process-only card candidate for budget probing. */
+function fitsFrozenProcessCandidate(
+  rc: RunCardState,
+  blocks: readonly Block[],
+  budget: CardBudget,
+  opts: FrozenProcessProbeOpts = {},
+): boolean {
+  const { candidate, reserve } = buildFrozenProcessCandidate(rc, blocks, opts);
   return tryFitsCard(() => buildRunCard(candidate), budget, reserve);
+}
+
+function measureFrozenProcessCandidate(
+  rc: RunCardState,
+  blocks: readonly Block[],
+  opts: FrozenProcessProbeOpts = {},
+): CardMetrics | null {
+  const { candidate } = buildFrozenProcessCandidate(rc, blocks, opts);
+  return tryMeasureCard(() => buildRunCard(candidate));
+}
+
+function isRunningBlock(block: Block): boolean {
+  return (block.kind === 'tool' && block.tool.status === 'running')
+    || (block.kind === 'compaction' && block.compaction.status === 'running');
+}
+
+function isSmallProcessSplit(metrics: CardMetrics | null, budget: CardBudget): boolean {
+  if (!metrics) return false;
+  return metrics.bytes < budget.maxBytes * SMALL_PROCESS_SPLIT_THRESHOLD
+    && metrics.components < budget.maxComponents * SMALL_PROCESS_SPLIT_THRESHOLD;
+}
+
+function compactBudgetAlongsideAnswer(
+  answerText: string | undefined,
+  budget: CardBudget,
+  reserve: Partial<CardMetrics>,
+): number {
+  if (!answerText?.trim()) return PROCESS_BODY_BUDGET;
+  const answerBytes = Buffer.byteLength(answerText, 'utf8');
+  const chromeAndReserve = (reserve.bytes ?? 0) + 3_500;
+  return Math.max(MIN_COMPACT_PROCESS_BUDGET, Math.min(PROCESS_BODY_BUDGET, budget.maxBytes - chromeAndReserve - answerBytes));
+}
+
+function fitCompactProcessBudget(
+  probe: RunCardState,
+  initialBudget: number,
+  budget: CardBudget,
+  reserve: Partial<CardMetrics>,
+): number | null {
+  const candidates = [
+    initialBudget,
+    ...([18_000, 14_000, 10_000, 7_000, MIN_COMPACT_PROCESS_BUDGET].filter(b => b < initialBudget)),
+  ];
+  for (const processBodyBudget of candidates) {
+    if (tryFitsCard(() => buildRunCard({ ...probe, processBodyBudget }), budget, reserve)) {
+      return processBodyBudget;
+    }
+  }
+  return null;
 }
 
 /** Build a frozen answer-only card candidate for budget probing (uses terminal
@@ -302,142 +398,284 @@ export function planLiveRollover(
   // Always evaluate against settled attachments only so an active `'streaming'`
   // preview never masks a block once its code fence closes or more text arrives.
   const settled = settledAttachmentsOnly(rc.overflowAttachments);
-  const probeRc: RunCardState = { ...rc, overflowAttachments: settled, unboundedProcess: true };
-  if (tryFitsCard(() => buildRunCard(probeRc), budget, CONTINUATION_RESERVE)) {
-    return { action: 'keep' };
-  }
-
+  const detail = processDetailOf(rc.cardDisplay);
   const blocks = rc.rs.blocks;
-  if (blocks.length === 0) return { action: 'keep' };
-
   const answerIdx = rc.processOnly ? -1 : currentAnswerIndex(blocks);
   const processBlocks = blocks.filter((_, i) => i !== answerIdx);
   const answerBlock = answerIdx >= 0 ? (blocks[answerIdx] as Extract<Block, { kind: 'text' }>) : undefined;
-  const processVisible = hasVisibleProcess(probeRc, processBlocks, true);
 
-  // Case L1: Card has both visible process and trailing streaming answer.
-  // If the process alone fits, freeze ONLY the process onto the current card
-  // and move the ENTIRE trailing answer onto a fresh continuation card (so if
-  // it turns out to be the final answer, it stays whole on one card!).
-  if (processVisible && answerBlock) {
-    if (fitsFrozenProcessCandidate(probeRc, processBlocks, budget)) {
+  const baseProbe: RunCardState = {
+    ...rc,
+    overflowAttachments: settled,
+    compactProcess: false,
+    keepLatestOnOmit: false,
+    processBodyBudget: undefined,
+    omissionReason: undefined,
+  };
+  const processVisible = hasVisibleProcess(baseProbe, processBlocks, true);
+  const terminalProcessVisible = hasVisibleProcess(baseProbe, processBlocks, false);
+
+  // Tier: compact — always render compact tools + truncated prose; omit earlier
+  // routine steps instead of spawning process continuation cards. Only roll over
+  // when a large streaming answer needs its own card.
+  if (detail === 'compact') {
+    const availBudget = compactBudgetAlongsideAnswer(answerBlock?.content, budget, CONTINUATION_RESERVE);
+    const compactProbe: RunCardState = {
+      ...baseProbe,
+      unboundedProcess: false,
+      compactProcess: true,
+      keepLatestOnOmit: true,
+      omissionReason: 'compact',
+    };
+    const fittedBudget = fitCompactProcessBudget(compactProbe, availBudget, budget, CONTINUATION_RESERVE);
+    if (fittedBudget !== null) {
       return {
-        action: 'rollover_process',
-        frozenBlocks: processBlocks,
-        completedBlocks: processBlocks,
-        continued: 'capacity',
+        action: 'keep',
+        compactProcess: true,
+        keepLatestOnOmit: true,
+        omissionReason: 'compact',
+        processBodyBudget: fittedBudget,
       };
     }
-    // Otherwise process itself also overflows -> fall through to Case L2.
-  }
-
-  // Case L2: Process blocks exceed card budget.
-  if (processVisible) {
-    let maxFit = 0;
-    for (let k = 1; k <= processBlocks.length; k += 1) {
-      if (!fitsFrozenProcessCandidate(probeRc, processBlocks.slice(0, k), budget)) break;
-      maxFit = k;
+    if (blocks.length === 0) {
+      return { action: 'keep', compactProcess: true, keepLatestOnOmit: true, omissionReason: 'compact', processBodyBudget: availBudget };
     }
-
-    if (maxFit > 0) {
-      // Prefer freezing at a settled boundary (before any still-running tool)
-      // when at least one settled block precedes it, so in-flight tools land
-      // complete on the continuation card.
-      let splitAt = maxFit;
-      const firstRunning = processBlocks.slice(0, maxFit).findIndex(
-        b => (b.kind === 'tool' && b.tool.status === 'running')
-          || (b.kind === 'compaction' && b.compaction.status === 'running'),
-      );
-      if (firstRunning > 0) splitAt = firstRunning;
-
-      const frozen = processBlocks.slice(0, splitAt);
-      return {
-        action: 'rollover_process',
-        frozenBlocks: frozen,
-        completedBlocks: frozen,
-        continued: 'capacity',
-      };
-    }
-
-    // maxFit === 0: Even the VERY FIRST process block exceeds an empty card!
-    const first = processBlocks[0]!;
-    if (first.kind === 'tool') {
-      const key = blockKey(first);
-      const existing = settled?.get(key);
-      if (first.tool.status === 'running') {
-        return {
-          action: 'mark_streaming_oversized',
-          key,
-          view: createToolOverflowView(first.tool, 'streaming'),
+    if (processVisible && terminalProcessVisible && answerBlock) {
+      const { candidate: frozenProbe, reserve: frozenReserve } = buildFrozenProcessCandidate(baseProbe, processBlocks, {
+        compactProcess: true,
+        keepLatestOnOmit: true,
+        omissionReason: 'compact',
+        processBodyBudget: PROCESS_BODY_BUDGET,
+      });
+      const frozenBudget = fitCompactProcessBudget(frozenProbe, PROCESS_BODY_BUDGET, budget, frozenReserve);
+      if (frozenBudget !== null) {
+        const compactFreezeOpts: FrozenProcessProbeOpts = {
+          compactProcess: true,
+          keepLatestOnOmit: true,
+          omissionReason: 'compact',
+          processBodyBudget: frozenBudget,
         };
-      }
-      if (existing) return { action: 'keep' };
-      return {
-        action: 'upload_oversized_inplace',
-        uploads: [makeToolUploadSpec(first.tool)],
-      };
-    }
-
-    if (first.kind === 'text' || first.kind === 'reasoning') {
-      const key = blockKey(first);
-      const decision = findLiveMarkdownSplit(
-        first.content,
-        prefix => fitsFrozenProcessCandidate(probeRc, [{ ...first, content: prefix, streaming: false }], budget),
-        { live: first.streaming, blockId: key },
-      );
-      if (decision.kind === 'split') {
+        const metrics = measureFrozenProcessCandidate(baseProbe, processBlocks, compactFreezeOpts);
         return {
           action: 'rollover_process',
-          frozenBlocks: [{ ...first, content: decision.prefix, streaming: false }],
-          completedBlocks: [],
-          partialBlock: { key, kind: first.kind, consumedChars: decision.splitOffset },
-          continued: 'capacity',
+          frozenBlocks: processBlocks,
+          completedBlocks: processBlocks,
+          continued: isSmallProcessSplit(metrics, budget) ? 'prose' : 'capacity',
+          compactProcess: true,
+          keepLatestOnOmit: true,
+          omissionReason: 'compact',
+          processBodyBudget: frozenBudget,
         };
       }
-      if (decision.kind === 'streaming_oversized') {
-        const kind = decision.segment.kind === 'code_block' ? 'code_block' : decision.segment.kind === 'table' ? 'table' : 'text';
-        const item = createOversizedItem(key, kind, decision.segment.raw, decision.segment.language);
+    }
+    if (!answerBlock) {
+      // Never spawn capacity-driven process continuation cards in compact tier.
+      return {
+        action: 'keep',
+        compactProcess: true,
+        keepLatestOnOmit: true,
+        omissionReason: 'compact',
+        processBodyBudget: MIN_COMPACT_PROCESS_BUDGET,
+      };
+    }
+    // Fall through to Case L3 to split/attach the oversized answer.
+  } else {
+    // Tier: balanced or full — try rich unbounded rendering first.
+    const richProbe: RunCardState = { ...baseProbe, unboundedProcess: true, compactProcess: false };
+    if (tryFitsCard(() => buildRunCard(richProbe), budget, CONTINUATION_RESERVE)) {
+      return { action: 'keep', compactProcess: false };
+    }
+
+    // Tier: balanced — before rolling over, try compacting tools in-place
+    // (merged panels, drop successful tool outputs, preserve failed errors & full thinking).
+    if (detail === 'balanced') {
+      const compactToolsProbe: RunCardState = { ...baseProbe, unboundedProcess: true, compactProcess: true };
+      if (tryFitsCard(() => buildRunCard(compactToolsProbe), budget, CONTINUATION_RESERVE)) {
+        return { action: 'keep', compactProcess: true };
+      }
+    }
+
+    if (blocks.length === 0) return { action: 'keep', compactProcess: false };
+
+    // Running-only temporary process (e.g. tools/thinking configured with mode === 'running'):
+    // freezing onto a `done` card would render an empty card. Bound the live process window
+    // in place instead of spawning blank history cards, and only roll over if the answer overflows.
+    if (processVisible && !terminalProcessVisible) {
+      const availBudget = compactBudgetAlongsideAnswer(answerBlock?.content, budget, CONTINUATION_RESERVE);
+      const runningBoundedProbe: RunCardState = {
+        ...baseProbe,
+        unboundedProcess: false,
+        compactProcess: true,
+        keepLatestOnOmit: true,
+        omissionReason: 'running_only',
+      };
+      const fittedBudget = fitCompactProcessBudget(runningBoundedProbe, availBudget, budget, CONTINUATION_RESERVE);
+      if (fittedBudget !== null || !answerBlock) {
         return {
-          action: 'mark_streaming_oversized',
-          key,
-          view: {
-            status: 'streaming',
-            label: item.label,
-            preview: item.preview,
-            bytes: Buffer.byteLength(item.raw, 'utf8'),
-          },
+          action: 'keep',
+          compactProcess: true,
+          keepLatestOnOmit: true,
+          omissionReason: 'running_only',
+          processBodyBudget: fittedBudget ?? MIN_COMPACT_PROCESS_BUDGET,
         };
       }
-      if (decision.kind === 'oversized') {
-        const spec = itemToUploadSpec(decision.item);
-        let nextOffset = decision.segment.end;
-        while (nextOffset < first.content.length && (first.content[nextOffset] === '\r' || first.content[nextOffset] === '\n')) {
-          nextOffset += 1;
-        }
-        if (nextOffset < first.content.length) {
-          // Freeze this oversized segment as an inline attachment placeholder on the current card
-          // and advance past it so subsequent content continues cleanly on the next card.
+      // Answer itself overflows alongside minimum running-only process -> fall through to Case L3.
+    } else if (processVisible) {
+      const allowCompactTools = detail === 'balanced';
+
+      // Case L1: Card has both visible process and trailing streaming answer.
+      // If the process alone fits, freeze ONLY the process onto the current card
+      // and move the ENTIRE trailing answer onto a fresh continuation card (so if
+      // it turns out to be the final answer, it stays whole on one card!).
+      if (answerBlock) {
+        const freezeCompact = fitsFrozenProcessCandidate(baseProbe, processBlocks, budget, { compactProcess: false })
+          ? false
+          : allowCompactTools && fitsFrozenProcessCandidate(baseProbe, processBlocks, budget, { compactProcess: true })
+            ? true
+            : null;
+        if (freezeCompact !== null) {
+          const metrics = measureFrozenProcessCandidate(baseProbe, processBlocks, { compactProcess: freezeCompact });
           return {
             action: 'rollover_process',
-            frozenBlocks: [{ ...first, content: inlinePlaceholderFor(decision.item), streaming: false }],
-            completedBlocks: [],
-            partialBlock: { key, kind: first.kind, consumedChars: nextOffset },
-            continued: 'capacity',
-            oversizedToUpload: [spec],
+            frozenBlocks: processBlocks,
+            completedBlocks: processBlocks,
+            continued: isSmallProcessSplit(metrics, budget) ? 'prose' : 'capacity',
+            compactProcess: freezeCompact,
           };
         }
-        return { action: 'upload_oversized_inplace', uploads: [{ ...spec, key }] };
+        // Otherwise process itself also overflows -> fall through to Case L2.
+      }
+
+      // Case L2: Process blocks exceed card budget.
+      const freezeOpts: FrozenProcessProbeOpts = { compactProcess: allowCompactTools };
+      let maxFit = 0;
+      for (let k = 1; k <= processBlocks.length; k += 1) {
+        if (!fitsFrozenProcessCandidate(baseProbe, processBlocks.slice(0, k), budget, freezeOpts)) break;
+        maxFit = k;
+      }
+
+      if (maxFit > 0) {
+        let splitAt = maxFit;
+        // Prefer splitting before an in-flight tool only when the preceding prefix
+        // already occupies a meaningful portion of the card (avoids freezing a nearly-empty
+        // card on an early parallel tool, and never collapses all-running batches to 1 block;
+        // `frozenTools` updates frozen running tools in place when their result arrives).
+        const hasSubstantialPrefix = (end: number): boolean => {
+          if (end <= 0) return false;
+          const m = measureFrozenProcessCandidate(baseProbe, processBlocks.slice(0, end), freezeOpts);
+          return m !== null && (
+            m.bytes >= budget.maxBytes * MIN_EARLY_RUNNING_SPLIT_FILL
+            || m.components >= budget.maxComponents * MIN_EARLY_RUNNING_SPLIT_FILL
+          );
+        };
+        const firstRunning = processBlocks.slice(0, maxFit).findIndex(isRunningBlock);
+        if (firstRunning > 0 && hasSubstantialPrefix(firstRunning)) {
+          splitAt = firstRunning;
+        } else {
+          let settledEnd = maxFit;
+          while (settledEnd > 0 && isRunningBlock(processBlocks[settledEnd - 1]!)) {
+            settledEnd -= 1;
+          }
+          if (settledEnd > 0 && settledEnd < maxFit && hasSubstantialPrefix(settledEnd)) {
+            splitAt = settledEnd;
+          }
+        }
+
+        const frozen = processBlocks.slice(0, splitAt);
+        // Guard against freezing a slice whose blocks are all hidden at terminal (mixed running/always display).
+        if (hasVisibleProcess(baseProbe, frozen, false)) {
+          return {
+            action: 'rollover_process',
+            frozenBlocks: frozen,
+            completedBlocks: frozen,
+            continued: 'capacity',
+            compactProcess: allowCompactTools,
+          };
+        }
+      }
+
+      // maxFit === 0: Even the VERY FIRST process block exceeds an empty card!
+      const first = processBlocks[0]!;
+      if (first.kind === 'tool') {
+        const key = blockKey(first);
+        const existing = settled?.get(key);
+        if (first.tool.status === 'running') {
+          return {
+            action: 'mark_streaming_oversized',
+            key,
+            view: createToolOverflowView(first.tool, 'streaming'),
+          };
+        }
+        if (existing) return { action: 'keep', compactProcess: allowCompactTools };
+        return {
+          action: 'upload_oversized_inplace',
+          uploads: [makeToolUploadSpec(first.tool)],
+        };
+      }
+
+      if (first.kind === 'text' || first.kind === 'reasoning') {
+        const key = blockKey(first);
+        const decision = findLiveMarkdownSplit(
+          first.content,
+          prefix => fitsFrozenProcessCandidate(baseProbe, [{ ...first, content: prefix, streaming: false }], budget, freezeOpts),
+          { live: first.streaming, blockId: key },
+        );
+        if (decision.kind === 'split') {
+          return {
+            action: 'rollover_process',
+            frozenBlocks: [{ ...first, content: decision.prefix, streaming: false }],
+            completedBlocks: [],
+            partialBlock: { key, kind: first.kind, consumedChars: decision.splitOffset },
+            continued: 'capacity',
+            compactProcess: allowCompactTools,
+          };
+        }
+        if (decision.kind === 'streaming_oversized') {
+          const kind = decision.segment.kind === 'code_block' ? 'code_block' : decision.segment.kind === 'table' ? 'table' : 'text';
+          const item = createOversizedItem(key, kind, decision.segment.raw, decision.segment.language);
+          return {
+            action: 'mark_streaming_oversized',
+            key,
+            view: {
+              status: 'streaming',
+              label: item.label,
+              preview: item.preview,
+              bytes: Buffer.byteLength(item.raw, 'utf8'),
+            },
+          };
+        }
+        if (decision.kind === 'oversized') {
+          const spec = itemToUploadSpec(decision.item);
+          let nextOffset = decision.segment.end;
+          while (nextOffset < first.content.length && (first.content[nextOffset] === '\r' || first.content[nextOffset] === '\n')) {
+            nextOffset += 1;
+          }
+          if (nextOffset < first.content.length) {
+            // Freeze this oversized segment as an inline attachment placeholder on the current card
+            // and advance past it so subsequent content continues cleanly on the next card.
+            return {
+              action: 'rollover_process',
+              frozenBlocks: [{ ...first, content: inlinePlaceholderFor(decision.item), streaming: false }],
+              completedBlocks: [],
+              partialBlock: { key, kind: first.kind, consumedChars: nextOffset },
+              continued: 'capacity',
+              compactProcess: allowCompactTools,
+              oversizedToUpload: [spec],
+            };
+          }
+          return { action: 'upload_oversized_inplace', uploads: [{ ...spec, key }] };
+        }
       }
     }
   }
 
-  // Case L3: No visible process (only trailing streaming answer) and answer alone overflows.
+  // Case L3: No visible process (or compact/running-only process unable to fit alongside answer) and answer overflows.
   if (answerBlock) {
     const key = blockKey(answerBlock);
     if (settled?.has(key)) return { action: 'keep' };
     const decision = findLiveMarkdownSplit(
       answerBlock.content,
-      prefix => fitsFrozenAnswerCandidate(probeRc, prefix, { budget, continued: 'capacity' }),
+      prefix => fitsFrozenAnswerCandidate(baseProbe, prefix, { budget, continued: 'capacity' }),
       { live: answerBlock.streaming, blockId: key },
     );
     if (decision.kind === 'split') {
@@ -517,6 +755,7 @@ export function planTerminalCards(
   budget: CardBudget = DEFAULT_CARD_BUDGET,
 ): PlannedTerminalCard[] {
   const blocks = rc.rs.blocks;
+  const detail = processDetailOf(rc.cardDisplay);
   const answerIdx = rc.processOnly ? -1 : lastTextIndex(blocks);
   const answerBlock = answerIdx >= 0 ? (blocks[answerIdx] as Extract<Block, { kind: 'text' }>) : undefined;
   const rawAnswer = answerBlock?.content.trim() ?? '';
@@ -528,54 +767,153 @@ export function planTerminalCards(
   const baseRc: RunCardState = {
     ...rc,
     overflowAttachments: settled,
-    unboundedProcess: true,
+    unboundedProcess: detail !== 'compact',
+    compactProcess: detail === 'compact',
+    keepLatestOnOmit: detail === 'compact',
+    processBodyBudget: undefined,
+    omissionReason: detail === 'compact' ? 'compact' : undefined,
     localFiles: undefined,
   };
 
   // Fast path: check whether remaining process + full final answer fit on ONE card.
   const combinedReserve = mergeReserve(FROZEN_RESERVE, inlineFileReserve(strippedAnswer));
-  const combinedCandidate: RunCardState = {
-    ...baseRc,
-    rs: { ...baseRc.rs, blocks: [...blocks] },
-    continued: undefined,
-    processOnly: false,
-    answerOnly: !processVisible && baseRc.answerOnly === true,
-  };
-  if (
-    countMarkdownTables(strippedAnswer) <= budget.maxTables
-    && tryFitsCard(() => buildRunCard(combinedCandidate), budget, combinedReserve)
-  ) {
-    return [{
-      role: 'combined',
-      blocks,
-      processOnly: false,
-      answerOnly: !processVisible && baseRc.answerOnly === true,
-      answerText: rawAnswer,
-      oversized: [],
-    }];
+  const tablesOk = countMarkdownTables(strippedAnswer) <= budget.maxTables;
+  if (tablesOk) {
+    if (detail === 'compact') {
+      const availBudget = compactBudgetAlongsideAnswer(strippedAnswer, budget, combinedReserve);
+      const compactCombined: RunCardState = {
+        ...baseRc,
+        rs: { ...baseRc.rs, blocks: [...blocks] },
+        continued: undefined,
+        processOnly: false,
+        answerOnly: !processVisible && baseRc.answerOnly === true,
+        unboundedProcess: false,
+        compactProcess: true,
+        keepLatestOnOmit: true,
+        omissionReason: 'compact',
+      };
+      const fittedBudget = fitCompactProcessBudget(compactCombined, availBudget, budget, combinedReserve);
+      if (fittedBudget !== null) {
+        return [{
+          role: 'combined',
+          blocks,
+          processOnly: false,
+          answerOnly: !processVisible && baseRc.answerOnly === true,
+          compactProcess: true,
+          keepLatestOnOmit: true,
+          omissionReason: 'compact',
+          processBodyBudget: fittedBudget,
+          answerText: rawAnswer,
+          oversized: [],
+        }];
+      }
+    } else {
+      const richCombined: RunCardState = {
+        ...baseRc,
+        rs: { ...baseRc.rs, blocks: [...blocks] },
+        continued: undefined,
+        processOnly: false,
+        answerOnly: !processVisible && baseRc.answerOnly === true,
+        unboundedProcess: true,
+        compactProcess: false,
+      };
+      if (tryFitsCard(() => buildRunCard(richCombined), budget, combinedReserve)) {
+        return [{
+          role: 'combined',
+          blocks,
+          processOnly: false,
+          answerOnly: !processVisible && baseRc.answerOnly === true,
+          compactProcess: false,
+          answerText: rawAnswer,
+          oversized: [],
+        }];
+      }
+      if (detail === 'balanced' && processVisible) {
+        const balancedCompactCombined: RunCardState = {
+          ...richCombined,
+          compactProcess: true,
+        };
+        if (tryFitsCard(() => buildRunCard(balancedCompactCombined), budget, combinedReserve)) {
+          return [{
+            role: 'combined',
+            blocks,
+            processOnly: false,
+            answerOnly: false,
+            compactProcess: true,
+            answerText: rawAnswer,
+            oversized: [],
+          }];
+        }
+      }
+    }
   }
 
   const cards: PlannedTerminalCard[] = [];
 
   // 1. Paginate any remaining visible process blocks into process-only card(s).
   if (processVisible) {
-    const processCards = paginateProcessBlocks(baseRc, processBlocks, budget);
     const hasAnswerAfter = Boolean(strippedAnswer);
-    processCards.forEach((pCard, index) => {
-      const isLastProcess = index === processCards.length - 1;
-      const continued: ContinuationReason | undefined = !isLastProcess
-        ? 'capacity'
-        : hasAnswerAfter ? 'answer' : undefined;
+    if (detail === 'compact') {
+      // Compact tier never emits multiple process continuation cards; keep one bounded card.
+      const { candidate: processProbe, reserve: processReserve } = buildFrozenProcessCandidate(baseRc, processBlocks, {
+        compactProcess: true,
+        keepLatestOnOmit: true,
+        omissionReason: 'compact',
+        continued: hasAnswerAfter ? 'answer' : undefined,
+        processBodyBudget: PROCESS_BODY_BUDGET,
+      });
+      const fittedProcessBudget = fitCompactProcessBudget(processProbe, PROCESS_BODY_BUDGET, budget, processReserve)
+        ?? MIN_COMPACT_PROCESS_BUDGET;
       cards.push({
         role: 'process',
-        blocks: pCard.blocks,
+        blocks: processBlocks,
         processOnly: true,
         answerOnly: false,
-        continued,
+        continued: hasAnswerAfter ? 'answer' : undefined,
+        compactProcess: true,
+        keepLatestOnOmit: true,
+        omissionReason: 'compact',
+        processBodyBudget: fittedProcessBudget,
         answerText: '',
-        oversized: pCard.oversized,
+        oversized: [],
       });
-    });
+    } else {
+      const singleRichFits = fitsFrozenProcessCandidate(baseRc, processBlocks, budget, {
+        compactProcess: false,
+        continued: hasAnswerAfter ? 'answer' : undefined,
+      });
+      if (singleRichFits) {
+        cards.push({
+          role: 'process',
+          blocks: processBlocks,
+          processOnly: true,
+          answerOnly: false,
+          continued: hasAnswerAfter ? 'answer' : undefined,
+          compactProcess: false,
+          answerText: '',
+          oversized: [],
+        });
+      } else {
+        const useCompactTools = detail === 'balanced';
+        const processCards = paginateProcessBlocks(baseRc, processBlocks, budget, useCompactTools);
+        processCards.forEach((pCard, index) => {
+          const isLastProcess = index === processCards.length - 1;
+          const continued: ContinuationReason | undefined = !isLastProcess
+            ? 'capacity'
+            : hasAnswerAfter ? 'answer' : undefined;
+          cards.push({
+            role: 'process',
+            blocks: pCard.blocks,
+            processOnly: true,
+            answerOnly: false,
+            continued,
+            compactProcess: useCompactTools,
+            answerText: '',
+            oversized: pCard.oversized,
+          });
+        });
+      }
+    }
   }
 
   // 2. Plan final answer cards on a fresh empty card budget (Requirement 3).
@@ -652,6 +990,7 @@ function paginateProcessBlocks(
   baseRc: RunCardState,
   processBlocks: readonly Block[],
   budget: CardBudget,
+  compactProcess = false,
 ): PaginatedProcessCard[] {
   const result: PaginatedProcessCard[] = [];
   let currentBlocks: Block[] = [];
@@ -667,7 +1006,7 @@ function paginateProcessBlocks(
   };
 
   const fitsCurrent = (candidate: readonly Block[], attachments = currentAttachments): boolean =>
-    fitsFrozenProcessCandidate(baseRc, candidate, budget, attachments);
+    fitsFrozenProcessCandidate(baseRc, candidate, budget, { extraAttachments: attachments, compactProcess });
 
   for (const block of processBlocks) {
     if (!processBlockVisibleFor(baseRc, block, false)) continue;
@@ -988,18 +1327,19 @@ export class RunCardContinuation {
 
       const plan = planLiveRollover(currentRc, budget);
       if (plan.action === 'keep') {
+        const keepCompactMode = plan.keepLatestOnOmit === true || processDetailOf(currentRc.cardDisplay) === 'compact';
+        currentRc.compactProcess = plan.compactProcess === true;
+        currentRc.keepLatestOnOmit = plan.keepLatestOnOmit === true;
+        currentRc.processBodyBudget = plan.processBodyBudget;
+        currentRc.omissionReason = plan.omissionReason;
+        currentRc.unboundedProcess = !keepCompactMode;
         // Clear stale streaming previews once the real content fits cleanly.
         if (this.streamingPreviews.size > 0) {
           this.streamingPreviews.clear();
           currentRc.overflowAttachments = this.currentAttachments();
         }
         if (!opts.skipPush) {
-          const built = buildRunCard(currentRc);
-          if (fitsCardMetrics(measureCard(built), budget)) {
-            this.host.pushActiveCard(built);
-          } else {
-            this.host.pushActiveCard(buildRunCard({ ...currentRc, unboundedProcess: false }));
-          }
+          this.host.pushActiveCard(buildSafeLiveCard(currentRc, budget));
         }
         return;
       }
@@ -1008,12 +1348,7 @@ export class RunCardContinuation {
         this.streamingPreviews.set(plan.key, plan.view);
         currentRc.overflowAttachments = this.currentAttachments();
         if (!opts.skipPush) {
-          const built = buildRunCard(currentRc);
-          if (fitsCardMetrics(measureCard(built), budget)) {
-            this.host.pushActiveCard(built);
-          } else {
-            this.host.pushActiveCard(buildRunCard({ ...currentRc, unboundedProcess: false }));
-          }
+          this.host.pushActiveCard(buildSafeLiveCard(currentRc, budget));
         }
         return;
       }
@@ -1026,7 +1361,7 @@ export class RunCardContinuation {
 
       if (Date.now() < this.rolloverBlockedUntil) {
         if (!opts.skipPush) {
-          this.host.pushActiveCard(buildRunCard({ ...currentRc, unboundedProcess: false }));
+          this.host.pushActiveCard(buildSafeLiveCard({ ...currentRc, unboundedProcess: false }, budget));
         }
         return;
       }
@@ -1061,7 +1396,7 @@ export class RunCardContinuation {
       if (!opened) {
         this.rolloverBlockedUntil = Date.now() + ROLLOVER_RETRY_COOLDOWN_MS;
         if (!opts.skipPush) {
-          this.host.pushActiveCard(buildRunCard({ ...currentRc, unboundedProcess: false }));
+          this.host.pushActiveCard(buildSafeLiveCard({ ...currentRc, unboundedProcess: false }, budget));
         }
         return;
       }
@@ -1072,6 +1407,7 @@ export class RunCardContinuation {
         : [{ kind: 'text', id: plan.answerKey.replace(/^text:/u, ''), content: plan.frozenAnswerText, streaming: false }];
       const frozenBlocks = applyResolvedAttachmentsToBlocks(rawFrozenBlocks, this.uploadedAttachments);
 
+      const frozenKeepLatest = plan.action === 'rollover_process' && (plan.keepLatestOnOmit === true || processDetailOf(currentRc.cardDisplay) === 'compact');
       const frozenRc: RunCardState = {
         ...currentRc,
         rs: {
@@ -1085,7 +1421,11 @@ export class RunCardContinuation {
         continued: plan.action === 'rollover_process' ? plan.continued : 'capacity',
         processOnly: plan.action === 'rollover_process',
         answerOnly: plan.action === 'rollover_answer',
-        unboundedProcess: true,
+        unboundedProcess: !frozenKeepLatest,
+        compactProcess: plan.action === 'rollover_process' ? plan.compactProcess === true : false,
+        keepLatestOnOmit: frozenKeepLatest,
+        processBodyBudget: plan.action === 'rollover_process' ? plan.processBodyBudget : undefined,
+        omissionReason: plan.action === 'rollover_process' ? plan.omissionReason : undefined,
         overflowAttachments: this.uploadedAttachments.size > 0 ? new Map(this.uploadedAttachments) : undefined,
       };
 
@@ -1109,7 +1449,7 @@ export class RunCardContinuation {
 
     if (!opts.skipPush) {
       const currentRc = this.host.activeCard();
-      this.host.pushActiveCard(buildRunCard({ ...currentRc, unboundedProcess: false }));
+      this.host.pushActiveCard(buildSafeLiveCard({ ...currentRc, unboundedProcess: false }, budget));
     }
   }
 
@@ -1162,7 +1502,17 @@ export function buildSafeLiveCard(
 ): ReturnType<typeof buildRunCard> {
   const built = buildRunCard(rc);
   if (fitsCardMetrics(measureCard(built), budget)) return built;
-  return buildRunCard({ ...rc, unboundedProcess: false });
+  const detail = processDetailOf(rc.cardDisplay);
+  if (detail === 'balanced' && !rc.compactProcess) {
+    const compacted = buildRunCard({ ...rc, compactProcess: true });
+    if (fitsCardMetrics(measureCard(compacted), budget)) return compacted;
+  }
+  return buildRunCard({
+    ...rc,
+    compactProcess: true,
+    unboundedProcess: false,
+    keepLatestOnOmit: detail === 'compact' || rc.keepLatestOnOmit === true,
+  });
 }
 
 /** Build a pending-status attachment view map for initial carrier creation when

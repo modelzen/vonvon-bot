@@ -2,6 +2,8 @@ import {z} from 'zod';
 
 /** One declarative contract for settings, CLI, native cards and the editor. */
 export type CardDisplayMode = 'off' | 'running' | 'done' | 'always';
+export type CardProcessDetail = 'compact' | 'balanced' | 'full';
+export const DEFAULT_CARD_PROCESS_DETAIL: CardProcessDetail = 'balanced';
 export type CardDisplaySlot = 'top-left' | 'top-right' | 'top' | 'process' | 'bottom-left' | 'bottom-right' | 'bottom' | 'actions-left' | 'actions-right';
 export type CardDisplayKind = 'context' | 'model' | 'time' | 'status' | 'tools' | 'thinking' | 'stop' | 'reminder' | 'custom';
 export type ContextColor = 'yellow' | 'orange' | 'red';
@@ -21,7 +23,7 @@ export type CardDisplayBlock = {
 export type CardDisplayConfig = {
   version: 1;
   blocks: CardDisplayBlock[];
-  reply?: {streamText: boolean; collapseAfterRun: boolean; flowModes?: Record<string, CardDisplayMode> | undefined} | undefined;
+  reply?: {streamText: boolean; collapseAfterRun: boolean; processDetail?: CardProcessDetail | undefined; flowModes?: Record<string, CardDisplayMode> | undefined} | undefined;
 };
 // These aliases keep UI/CLI callers using the same contract during the migration.
 export type CardBlock = CardDisplayBlock;
@@ -32,6 +34,8 @@ export type CardDisplayDraft = CardDisplayConfig;
 
 export const slotNames: Record<CardDisplaySlot, string> = {'top-left':'上方左侧','top-right':'上方右侧',top:'上方整行',process:'执行过程','bottom-left':'下方左侧','bottom-right':'下方右侧',bottom:'下方整行','actions-left':'操作区左侧','actions-right':'操作区右侧'};
 export const modeNames: Record<CardDisplayMode, string> = {off:'隐藏',running:'仅执行中',done:'仅完成后',always:'全程显示'};
+export const processDetailNames: Record<CardProcessDetail, string> = {compact:'精简',balanced:'均衡',full:'完整'};
+export function processDetailOf(config?: Pick<CardDisplayConfig,'reply'> | null): CardProcessDetail {return config?.reply?.processDetail ?? DEFAULT_CARD_PROCESS_DETAIL;}
 const infoSlots: CardDisplaySlot[] = ['top-left','top-right','top','bottom-left','bottom-right','bottom'];
 export function allowedSlots(block: Pick<CardDisplayBlock,'kind'|'appearance'>): CardDisplaySlot[] {
   if (block.kind === 'stop' || block.kind === 'reminder') return ['top-left','top-right','bottom-left','bottom-right','actions-left','actions-right'];
@@ -90,6 +94,7 @@ export function variablesFor(kind: CardDisplayKind): string[] {
 }
 
 const modeSchema = z.enum(['off','running','done','always']);
+const processDetailSchema = z.enum(['compact','balanced','full']);
 const percent = z.number().int().min(0).max(100);
 const contextRulesSchema = z.object({yellowAt:percent,orangeAt:percent,redAt:percent,showFrom:percent,enabledColors:z.array(z.enum(['yellow','orange','red'])).max(3).optional()}).strict();
 const blockSchema = z.object({
@@ -103,7 +108,7 @@ const blockSchema = z.object({
 /** Shape and synchronous semantics also run when reading hand-edited settings. */
 export const cardDisplayConfigSchema: z.ZodType<CardDisplayConfig> = z.object({
   version:z.literal(1),blocks:z.array(blockSchema).max(30),
-  reply:z.object({streamText:z.boolean(),collapseAfterRun:z.boolean(),flowModes:z.record(z.string().max(64),modeSchema).optional()}).strict().optional(),
+  reply:z.object({streamText:z.boolean(),collapseAfterRun:z.boolean(),processDetail:processDetailSchema.optional(),flowModes:z.record(z.string().max(64),modeSchema).optional()}).strict().optional(),
 }).strict().superRefine((config,ctx) => {
   const issue = (path:(string|number)[],message:string) => ctx.addIssue({code:'custom',path,message});
   const ids = new Set<string>(),kinds = new Set<string>();

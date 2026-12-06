@@ -155,3 +155,36 @@ it('opens the same reminder settings from the left and the card and saves button
   expect(patch.cardDisplay.blocks.find((block:any)=>block.kind==='reminder').template).toBe('🎉 做完叫我');
   expect(patch.cardDisplay.blocks.find((block:any)=>block.kind==='reminder').requestedTemplate).toBe('✅ 好了会通知你');
 });
+
+it('switches processDetail between compact/balanced/full, updates preview, disables when final-only, and saves cleanly', async () => {
+  const ui = setup();
+  const detailSelect = () => nodes(ui.page()).find(node => node.type === SelectControl && node.props.label === '过程详略')!;
+  expect(detailSelect().props.value).toBe('balanced');
+  expect(detailSelect().props.disabled).toBe(false);
+
+  // Switch to compact -> preview immediately reflects compact merged tool format without output.
+  ui.choose('过程详略', 'compact');
+  expect(detailSelect().props.value).toBe('compact');
+  const compactPreview = JSON.stringify(nodes(ui.page()).find(node => node.type === FeishuCardPreview)!.props.card);
+  expect(compactPreview).toContain('1 项操作');
+  expect(compactPreview).not.toContain('docs/product.md');
+
+  // Switch back to balanced -> draft returns to default (no dirty cardDisplay patch!).
+  ui.choose('过程详略', 'balanced');
+  expect(detailSelect().props.value).toBe('balanced');
+  expect(await ui.editorProps().onSave(ui.changed())).toBe(true);
+  expect(ui.props.onSave).not.toHaveBeenCalled();
+
+  // Switch to full and save -> persists processDetail: 'full'.
+  button(ui.entry(), '自定义')!.props.onClick();
+  ui.choose('过程详略', 'full');
+  expect(await ui.editorProps().onSave(ui.changed())).toBe(true);
+  expect(ui.props.onSave).toHaveBeenCalledOnce();
+  const [patch] = ui.props.onSave.mock.calls[0]!;
+  expect(patch.cardDisplay.reply.processDetail).toBe('full');
+
+  // Disables processDetail when reply output mode is final-only.
+  button(ui.entry(), '自定义')!.props.onClick();
+  ui.choose('回复输出方式', 'final');
+  expect(detailSelect().props.disabled).toBe(true);
+});

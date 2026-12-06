@@ -154,6 +154,13 @@ export function createTurnMapper(ctx: ClaudeMapContext = {}): TurnMapper {
               detail: toolDetail(b.name ?? '', b.input ?? {}),
               kind: toolKind(b.name ?? ''),
             });
+          } else if (isServerToolResult(b)) {
+            out.push({
+              type: 'tool_result',
+              itemId: b.tool_use_id,
+              output: toolResultText(b.content),
+              exitCode: isServerToolResultError(b) ? 1 : 0,
+            });
           }
         }
         return out;
@@ -259,6 +266,10 @@ export function createTurnMapper(ctx: ClaudeMapContext = {}): TurnMapper {
       } else if (block.type === 'tool_result') {
         out.push({ type: 'subagent_step', id: msg.agent_id, stepId: block.tool_use_id,
           title: '', status: block.is_error ? 'failed' : 'done' });
+      } else if (isServerToolResult(block as ContentBlock)) {
+        const srv = block as ContentBlock & { tool_use_id: string };
+        out.push({ type: 'subagent_step', id: msg.agent_id, stepId: srv.tool_use_id,
+          title: '', status: isServerToolResultError(srv) ? 'failed' : 'done' });
       }
     }
     return out;
@@ -389,6 +400,16 @@ function toolDetail(name: string, input: Record<string, unknown>): string | unde
 
 /** tool_result.content is a string or an array of {type:'text',text} (and image)
  * blocks — flatten to plain text for the card's tool output panel. */
+function isServerToolResult(b: ContentBlock): b is ContentBlock & { tool_use_id: string } {
+  return typeof b.type === 'string' && b.type.endsWith('_tool_result') && typeof b.tool_use_id === 'string' && b.tool_use_id.length > 0;
+}
+
+function isServerToolResultError(b: ContentBlock): boolean {
+  if (b.is_error === true) return true;
+  const contentObj = typeof b.content === 'object' && b.content !== null ? b.content as { type?: unknown } : undefined;
+  return typeof contentObj?.type === 'string' && contentObj.type.endsWith('_error');
+}
+
 function toolResultText(content: unknown): string | undefined {
   if (content == null) return undefined;
   if (typeof content === 'string') return content || undefined;
@@ -403,6 +424,12 @@ function toolResultText(content: unknown): string | undefined {
       .join('')
       .trim();
     return text || undefined;
+  }
+  if (typeof content === 'object') {
+    const x = content as Record<string, unknown>;
+    if (typeof x.error_code === 'string' && x.error_code) return x.error_code;
+    if (typeof x.stderr === 'string' && x.stderr.trim()) return x.stderr.trim();
+    if (typeof x.stdout === 'string' && x.stdout.trim()) return x.stdout.trim();
   }
   return undefined;
 }

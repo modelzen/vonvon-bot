@@ -102,6 +102,44 @@ describe('createTurnMapper —— SDKMessage → AgentEvent', () => {
     expect(evs).toEqual([{ type: 'tool_result', itemId: 'tu_1', output: 'AB', exitCode: 0 }]);
   });
 
+  it('服务端工具：server_tool_use + *_tool_result（成功与错误）均收口为 tool_result，不悬空', () => {
+    const mp = createTurnMapper();
+    const evs = mp.map(m({
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'server_tool_use', id: 'srv_1', name: 'web_search', input: { query: 'vonvon' } },
+          { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [{ type: 'text', text: 'ok' }] },
+          { type: 'server_tool_use', id: 'srv_2', name: 'web_search', input: { query: 'rate limit' } },
+          { type: 'web_search_tool_result', tool_use_id: 'srv_2', content: { type: 'web_search_tool_result_error', error_code: 'too_many_requests' } },
+        ],
+      },
+    }));
+    expect(evs).toEqual([
+      { type: 'tool_use', itemId: 'srv_1', title: 'web_search', detail: undefined, kind: 'tool' },
+      { type: 'tool_result', itemId: 'srv_1', output: 'ok', exitCode: 0 },
+      { type: 'tool_use', itemId: 'srv_2', title: 'web_search', detail: undefined, kind: 'tool' },
+      { type: 'tool_result', itemId: 'srv_2', output: 'too_many_requests', exitCode: 1 },
+    ]);
+  });
+
+  it('子 agent 内的 server_tool_use + *_tool_result 也能正常收口', () => {
+    const mp = createTurnMapper();
+    mp.map(startAgent());
+    const evs = mp.map(child('assistant', [
+      { type: 'server_tool_use', id: 'cs_1', name: 'web_search', input: { query: 'q' } },
+      { type: 'web_search_tool_result', tool_use_id: 'cs_1', content: [] },
+      { type: 'server_tool_use', id: 'cs_2', name: 'web_search', input: { query: 'bad' } },
+      { type: 'web_search_tool_result', tool_use_id: 'cs_2', content: { type: 'web_search_tool_result_error', error_code: 'unavailable' } },
+    ]));
+    expect(evs).toEqual([
+      { type: 'subagent_step', id: 'child', stepId: 'cs_1', title: 'web_search', status: 'running', kind: 'tool', detail: undefined },
+      { type: 'subagent_step', id: 'child', stepId: 'cs_1', title: '', status: 'done' },
+      { type: 'subagent_step', id: 'child', stepId: 'cs_2', title: 'web_search', status: 'running', kind: 'tool', detail: undefined },
+      { type: 'subagent_step', id: 'child', stepId: 'cs_2', title: '', status: 'failed' },
+    ]);
+  });
+
   it('result(success) → usage + 回退 context_usage（不按模型名猜窗口，thread 用 getContextUsage 填）', () => {
     const mp = createTurnMapper();
     mp.map(sysInit('s', 'claude-opus-4-8[1m]'));

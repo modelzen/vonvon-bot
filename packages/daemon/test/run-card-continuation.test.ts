@@ -60,11 +60,25 @@ describe('DisplayCursor segmentation', () => {
   });
 });
 
+const fullCardDisplay = {
+  ...defaultCardDisplay(),
+  reply: { streamText: true, collapseAfterRun: true, processDetail: 'full' as const },
+};
+const balancedCardDisplay = {
+  ...defaultCardDisplay(),
+  reply: { streamText: true, collapseAfterRun: true, processDetail: 'balanced' as const },
+};
+const compactCardDisplay = {
+  ...defaultCardDisplay(),
+  reply: { streamText: true, collapseAfterRun: true, processDetail: 'compact' as const },
+};
+
 describe('planLiveRollover', () => {
   it('moves an overflowing command whole onto the continuation card', () => {
     const blocks = makeCommands(30, 800, 'result line');
     const rc: RunCardState = {
       rs: { ...initialState, startedAt: 1, blocks },
+      cardDisplay: fullCardDisplay,
       unboundedProcess: true,
     };
     const plan = planLiveRollover(rc, DEFAULT_CARD_BUDGET);
@@ -77,7 +91,8 @@ describe('planLiveRollover', () => {
         ...rc,
         rs: { ...rc.rs, blocks: [...plan.frozenBlocks], terminal: 'done', footer: null },
         processOnly: true,
-        continued: 'capacity',
+        continued: plan.continued,
+        compactProcess: plan.compactProcess,
         unboundedProcess: true,
       });
       const metrics = measureCard(frozenCard);
@@ -103,6 +118,7 @@ describe('planLiveRollover', () => {
     };
     const rc: RunCardState = {
       rs: { ...initialState, startedAt: 1, blocks: [...settled, runningTool, overflowTool] },
+      cardDisplay: fullCardDisplay,
       unboundedProcess: true,
     };
     const plan = planLiveRollover(rc, DEFAULT_CARD_BUDGET);
@@ -119,6 +135,7 @@ describe('planLiveRollover', () => {
     const answerBlock: Block = { kind: 'text', id: 'final', content: answerText, streaming: true };
     const rc: RunCardState = {
       rs: { ...initialState, startedAt: 1, blocks: [...processBlocks, answerBlock] },
+      cardDisplay: fullCardDisplay,
       unboundedProcess: true,
     };
     const plan = planLiveRollover(rc, DEFAULT_CARD_BUDGET);
@@ -394,5 +411,215 @@ describe('sendOverflowAttachment', () => {
     expect(view.status).toBe('failed');
     expect(view.error).toContain('missing im:resource');
     expect(msgReply).not.toHaveBeenCalled();
+  });
+});
+
+describe('processDetail tiers (compact / balanced / full) and boundary fixes', () => {
+  it('balanced (default) keeps rich panels on short turns with UTF-8 byte caps for Chinese output', () => {
+    const chineseOutput = '中'.repeat(1_000); // 3,000 UTF-8 bytes
+    const blocks: Block[] = [
+      { kind: 'tool', tool: { id: 't1', kind: 'command', title: 'echo zh', status: 'done', output: chineseOutput, exitCode: 0 } },
+    ];
+    const balancedCard = buildRunCard({
+      rs: { ...initialState, startedAt: 1, completedAt: 2000, terminal: 'done', footer: null, blocks },
+      cardDisplay: balancedCardDisplay,
+      unboundedProcess: true,
+    });
+    const fullCard = buildRunCard({
+      rs: { ...initialState, startedAt: 1, completedAt: 2000, terminal: 'done', footer: null, blocks },
+      cardDisplay: fullCardDisplay,
+      unboundedProcess: true,
+    });
+    const balancedJson = JSON.stringify(balancedCard);
+    const fullJson = JSON.stringify(fullCard);
+    // Balanced keeps rich tool panel & truncates 3,000-byte Chinese output to ~1,200 UTF-8 bytes (~400 chars).
+    expect(balancedJson).toContain('已截断；完整内容 1000 字符');
+    expect(Buffer.byteLength(balancedJson, 'utf8')).toBeLessThan(Buffer.byteLength(fullJson, 'utf8') - 1_200);
+    // Full keeps all 1,000 Chinese chars untouched (under 1,200 UTF-16 char cap).
+    expect(fullJson).not.toContain('已截断');
+  });
+
+  it('balanced compacts tools in-place before rolling over, preserving failed errors and full reasoning', () => {
+    const longReasoning = `深度思考内容：${'分析路径与约束条件。'.repeat(200)}`;
+    const blocks: Block[] = [
+      { kind: 'reasoning', id: 'r1', content: longReasoning, streaming: false },
+      ...makeCommands(16, 400, 'SUCCESS_VERBOSE_OUT'),
+      { kind: 'tool', tool: { id: 'err_1', kind: 'command', title: 'npm test', status: 'error', output: 'ASSERTION_FAIL_DETAIL', exitCode: 1 } },
+    ];
+    const rc: RunCardState = {
+      rs: { ...initialState, startedAt: 1, blocks },
+      cardDisplay: balancedCardDisplay,
+      unboundedProcess: true,
+    };
+    const plan = planLiveRollover(rc, DEFAULT_CARD_BUDGET);
+    expect(plan.action).toBe('keep');
+    if (plan.action === 'keep') {
+      expect(plan.compactProcess).toBe(true);
+      const rendered = JSON.stringify(buildRunCard({ ...rc, compactProcess: plan.compactProcess }));
+      expect(rendered).toContain('ASSERTION_FAIL_DETAIL');
+      expect(rendered).not.toContain('SUCCESS_VERBOSE_OUT');
+      // Reasoning stays completely untruncated in balanced mode.
+      expect(rendered).toContain(longReasoning);
+      expect(rendered).not.toContain('思考较长，已截断');
+    }
+  });
+
+  it('compact tier merges tools, truncates prose with balanced code fences, and keeps 1 process card with pinned errors/compaction', () => {
+    const fencedReasoning = `说明开头\n\`\`\`ts\n${'const line = "hello world";\n'.repeat(120)}\`\`\``;
+    const blocks: Block[] = [
+      { kind: 'compaction', compaction: { id: 'cmp_1', status: 'done', before: { used: 180_000, window: 200_000 }, after: { used: 40_000, window: 200_000 } } },
+      { kind: 'tool', tool: { id: 'err_early', kind: 'command', title: 'early fail', status: 'error', output: 'EARLY_ERR_KEEP', exitCode: 1 } },
+      { kind: 'reasoning', id: 'r_fence', content: fencedReasoning, streaming: false },
+      ...makeCommands(120, 260, 'OK_OUT'),
+    ];
+    const livePlan = planLiveRollover({
+      rs: { ...initialState, startedAt: 1, blocks },
+      cardDisplay: compactCardDisplay,
+      unboundedProcess: true,
+    });
+    expect(livePlan.action).toBe('keep');
+
+    const builtLive = buildRunCard({
+      rs: { ...initialState, startedAt: 1, blocks },
+      cardDisplay: compactCardDisplay,
+      compactProcess: true,
+      keepLatestOnOmit: true,
+      omissionReason: 'compact',
+      processBodyBudget: livePlan.action === 'keep' ? livePlan.processBodyBudget : undefined,
+    });
+    const liveMetrics = measureCard(builtLive);
+    expect(liveMetrics.bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+    expect(liveMetrics.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
+    const liveJson = JSON.stringify(builtLive);
+    expect(liveJson).toContain('较早');
+    expect(liveJson).toContain('精简模式');
+    expect(liveJson).toContain('已压缩');
+    expect(liveJson).toContain('EARLY_ERR_KEEP');
+    expect(liveJson).toContain('CMD_119_');
+    expect(liveJson).not.toContain('OK_OUT');
+
+    // Verify fenced reasoning truncation closes the code fence cleanly.
+    const singleReasonCard = buildRunCard({
+      rs: { ...initialState, startedAt: 1, completedAt: 2000, terminal: 'done', footer: null, blocks: [{ kind: 'reasoning', id: 'r_only', content: fencedReasoning, streaming: false }] },
+      cardDisplay: compactCardDisplay,
+    });
+    const reasonText = JSON.stringify(singleReasonCard);
+    expect(reasonText).toContain('思考较长，已截断');
+    const fenceMatches = reasonText.match(/```/gu) ?? [];
+    expect(fenceMatches.length % 2).toBe(0);
+  });
+
+  it('compact tier never truncates final answer and paginates only the final answer if it exceeds one empty card', () => {
+    const blocks: Block[] = [
+      ...makeCommands(100, 300, 'ok'),
+      { kind: 'text', id: 'ans', content: `完整最终结论：${'甲乙丙丁戊己庚辛。'.repeat(1_200)}`, streaming: false },
+    ];
+    const planned = planTerminalCards({
+      rs: { ...initialState, startedAt: 1, completedAt: 5000, terminal: 'done', footer: null, blocks },
+      cardDisplay: compactCardDisplay,
+    });
+    const processCards = planned.filter(c => c.role === 'process');
+    const answerCards = planned.filter(c => c.role === 'answer');
+    // At most 1 bounded process card; final answer paginated cleanly across answer cards without truncation.
+    expect(processCards).toHaveLength(1);
+    expect(answerCards.length).toBeGreaterThanOrEqual(2);
+    const fullAnswer = answerCards.map(c => c.answerText).join('');
+    expect(fullAnswer).toContain('完整最终结论：');
+    expect(fullAnswer).not.toContain('内容较长，已截断');
+  });
+
+  it('Bug #1: tools/thinking set to running-only never freezes an empty process card during live streaming', () => {
+    const runningOnlyDisplay = {
+      ...defaultCardDisplay(),
+      reply: { streamText: true, collapseAfterRun: true, processDetail: 'full' as const },
+      blocks: defaultCardDisplay().blocks.map(b =>
+        b.kind === 'tools' || b.kind === 'thinking' ? { ...b, mode: 'running' as const } : b,
+      ),
+    };
+    const blocks = makeCommands(40, 800, 'ok');
+    const plan = planLiveRollover({
+      rs: { ...initialState, startedAt: 1, blocks },
+      cardDisplay: runningOnlyDisplay,
+      unboundedProcess: true,
+    });
+    expect(plan.action).toBe('keep');
+    if (plan.action === 'keep') {
+      expect(plan.keepLatestOnOmit).toBe(true);
+      expect(plan.omissionReason).toBe('running_only');
+      const liveCard = buildRunCard({
+        rs: { ...initialState, startedAt: 1, blocks },
+        cardDisplay: runningOnlyDisplay,
+        compactProcess: plan.compactProcess,
+        keepLatestOnOmit: plan.keepLatestOnOmit,
+        omissionReason: plan.omissionReason,
+        processBodyBudget: plan.processBodyBudget,
+      });
+      expect(measureCard(liveCard).bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+      expect(JSON.stringify(liveCard)).toContain('仅展示近期进度');
+    }
+  });
+
+  it('Bug #2: early running parallel tool does not freeze a nearly-empty 1-block card, and all-running batch packs full', () => {
+    // 1 small done tool + 1 stuck running tool + 20 settled tools -> should NOT split at index 1!
+    const earlyRunningBlocks: Block[] = [
+      { kind: 'tool', tool: { id: 't0', kind: 'command', title: 'echo first', status: 'done', output: 'ok', exitCode: 0 } },
+      { kind: 'tool', tool: { id: 'early_run', kind: 'command', title: 'echo long_parallel', status: 'running' } },
+      ...makeCommands(25, 900, 'ok'),
+    ];
+    const plan1 = planLiveRollover({
+      rs: { ...initialState, startedAt: 1, blocks: earlyRunningBlocks },
+      cardDisplay: fullCardDisplay,
+      unboundedProcess: true,
+    });
+    expect(plan1.action).toBe('rollover_process');
+    if (plan1.action === 'rollover_process') {
+      expect(plan1.frozenBlocks.length).toBeGreaterThan(5);
+    }
+
+    // All-running parallel batch -> should pack multiple running tools onto card 1, never collapse to 1.
+    const allRunningBlocks: Block[] = Array.from({ length: 26 }, (_, i) => ({
+      kind: 'tool',
+      tool: { id: `par_${String(i)}`, kind: 'command', title: `echo PAR_${String(i)}_${'p'.repeat(850)}`, status: 'running' },
+    }));
+    const plan2 = planLiveRollover({
+      rs: { ...initialState, startedAt: 1, blocks: allRunningBlocks },
+      cardDisplay: fullCardDisplay,
+      unboundedProcess: true,
+    });
+    expect(plan2.action).toBe('rollover_process');
+    if (plan2.action === 'rollover_process') {
+      expect(plan2.frozenBlocks.length).toBeGreaterThan(5);
+    }
+  });
+
+  it('Bug #3: small process split to keep a large streaming answer uses prose continuation label instead of capacity', () => {
+    const smallProcess: Block[] = [
+      { kind: 'tool', tool: { id: 't1', kind: 'command', title: 'ls -la', status: 'done', output: 'ok', exitCode: 0 } },
+    ];
+    const hugeStreamingAnswer: Block = {
+      kind: 'text',
+      id: 'ans',
+      content: `长回答：${'一二三四五六七八九十。'.repeat(800)}`,
+      streaming: true,
+    };
+    const plan = planLiveRollover({
+      rs: { ...initialState, startedAt: 1, blocks: [...smallProcess, hugeStreamingAnswer] },
+      cardDisplay: fullCardDisplay,
+      unboundedProcess: true,
+    });
+    expect(plan.action).toBe('rollover_process');
+    if (plan.action === 'rollover_process') {
+      expect(plan.continued).toBe('prose');
+      const card = buildRunCard({
+        rs: { ...initialState, startedAt: 1, completedAt: 2000, terminal: 'done', footer: null, blocks: [...plan.frozenBlocks] },
+        cardDisplay: fullCardDisplay,
+        processOnly: true,
+        continued: plan.continued,
+        unboundedProcess: true,
+      });
+      const serialized = JSON.stringify(card);
+      expect(serialized).toContain('过程已收起，后续内容见下一张卡片');
+      expect(serialized).not.toContain('已达单卡容量，后续内容见下一张卡片');
+    }
   });
 });

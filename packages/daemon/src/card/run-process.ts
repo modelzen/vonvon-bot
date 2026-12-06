@@ -1,4 +1,5 @@
 // Adapted from vonvon-dsh's ordered Feishu process presentation.
+import { DEFAULT_CARD_PROCESS_DETAIL, type CardProcessDetail } from '@vonvon/protocol';
 import { md as markdown, type CardElement } from './cards';
 import { processPanel } from './process-panel';
 import { renderRichText } from './markdown-render';
@@ -9,11 +10,19 @@ import { blockKey } from './run-segment';
 import { makePreview, wrapCodeFence } from './content-split';
 import type { Block, ToolEntry, RunState, Terminal } from './run-state';
 
-const PROCESS_BODY_BUDGET = 22_000;
+export const PROCESS_BODY_BUDGET = 22_000;
 const PROCESS_COMPONENT_BUDGET = 120;
+const PROCESS_TABLE_BUDGET = 5;
 const DETAIL_MAX = 4_000;
 const OUTPUT_MAX = 1_200;
+const BALANCED_DETAIL_MAX_BYTES = 2_400;
+const BALANCED_OUTPUT_MAX_BYTES = 1_200;
+const COMPACT_DETAIL_MAX_BYTES = 800;
+const COMPACT_ERROR_OUTPUT_MAX_BYTES = 600;
+const COMPACT_REASONING_MAX_BYTES = 1_500;
+const COMPACT_TEXT_MAX_BYTES = 3_000;
 const COMPACT_GROUP_BUDGET = 18_000;
+const MAX_PINNED_ERRORS = 8;
 
 export interface OverflowAttachmentView {
   readonly status: 'streaming' | 'pending' | 'sent' | 'failed';
@@ -101,9 +110,18 @@ export interface ProcessBodyOptions {
   readonly images?: ReadonlyMap<string, string>;
   readonly componentBudget?: number;
   readonly live?: boolean;
-  /** Render full rich elements without compact-mode output erasure or omission.
-   * Used when multi-card continuation owns capacity pagination. */
+  /** Render without single-card omission. Used when multi-card continuation owns pagination. */
   readonly unbounded?: boolean;
+  /** Process rendering tier (`compact` | `balanced` | `full`). Defaults to `balanced`. */
+  readonly detail?: CardProcessDetail;
+  /** Merge consecutive tools into compact markdown panels (dropping successful tool outputs while keeping failed errors). */
+  readonly compactTools?: boolean;
+  /** When single-card omission is needed, keep the newest suffix + pinned compaction/error/running items and omit earlier routine steps. */
+  readonly keepLatestOnOmit?: boolean;
+  /** Label reason for sliding-window omission notice. */
+  readonly omissionReason?: 'compact' | 'running_only';
+  /** Byte budget override for single-card bounded rendering. */
+  readonly bodyBudget?: number;
   readonly overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>;
 }
 
@@ -122,27 +140,61 @@ export function buildProcessBodyWithKinds(
   images?: ReadonlyMap<string, string>,
   componentBudget = PROCESS_COMPONENT_BUDGET,
   live = false,
-  opts?: { readonly unbounded?: boolean; readonly overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView> },
+  opts?: Omit<ProcessBodyOptions, 'images' | 'componentBudget' | 'live'>,
 ): { elements: CardElement[]; kinds: Array<'tool' | 'thinking' | 'other'> } {
-  const rich = processUnits(blocks, false, live, images, opts?.overflowAttachments);
-  const richElements = rich.map(unit => unit.element);
-  if (opts?.unbounded || fitsProcessBudget(richElements, 0, componentBudget)) {
-    return { elements: richElements, kinds: rich.map(unit => unit.kind) };
+  const detail = opts?.detail ?? DEFAULT_CARD_PROCESS_DETAIL;
+  const bodyBudget = opts?.bodyBudget ?? PROCESS_BODY_BUDGET;
+  const forceCompact = opts?.compactTools === true || detail === 'compact';
+  const truncateProse = detail === 'compact';
+
+  if (!forceCompact) {
+    const rich = processUnits(blocks, {
+      compactTools: false,
+      detail,
+      truncateProse: false,
+      live,
+      images,
+      overflowAttachments: opts?.overflowAttachments,
+    });
+    const richElements = rich.map(unit => unit.element);
+    if (opts?.unbounded || fitsProcessBudget(richElements, 0, componentBudget, bodyBudget)) {
+      return { elements: richElements, kinds: rich.map(unit => unit.kind) };
+    }
   }
 
-  // Emergency single-card safety bound (used only when continuation cannot create a card
-  // or by standalone single-card callers).
-  const compact = processUnits(blocks, true, live, images, opts?.overflowAttachments);
+  const compact = processUnits(blocks, {
+    compactTools: true,
+    detail,
+    truncateProse,
+    live,
+    images,
+    overflowAttachments: opts?.overflowAttachments,
+  });
   const compactElements = compact.map(unit => unit.element);
-  if (fitsProcessBudget(compactElements, 0, componentBudget)) {
+  if (opts?.unbounded || fitsProcessBudget(compactElements, 0, componentBudget, bodyBudget)) {
     return { elements: compactElements, kinds: compact.map(unit => unit.kind) };
   }
 
+  if (opts?.keepLatestOnOmit) {
+    return buildLatestBoundedProcess(blocks, {
+      detail,
+      truncateProse,
+      live,
+      images,
+      componentBudget,
+      bodyBudget,
+      omissionReason: opts.omissionReason ?? (detail === 'compact' ? 'compact' : 'running_only'),
+      overflowAttachments: opts.overflowAttachments,
+    });
+  }
+
+  // Emergency single-card safety bound (used when continuation cannot create a card
+  // or by standalone single-card callers).
   const kept: ProcessUnit[] = [];
   let omitted = 0;
   for (const unit of compact) {
     // Compaction lines always stay; from the first unit that doesn't fit, the rest are omitted.
-    if (unit.marker || (omitted === 0 && fitsProcessBudget([...kept.map(item => item.element), unit.element], 512, componentBudget))) {
+    if (unit.marker || (omitted === 0 && fitsProcessBudget([...kept.map(item => item.element), unit.element], 512, componentBudget, bodyBudget))) {
       kept.push(unit);
     } else {
       omitted += unit.itemCount;
@@ -152,31 +204,126 @@ export function buildProcessBodyWithKinds(
   return { elements: kept.map(unit => unit.element), kinds: kept.map(unit => unit.kind) };
 }
 
+function buildLatestBoundedProcess(
+  blocks: readonly Block[],
+  opts: {
+    readonly detail: CardProcessDetail;
+    readonly truncateProse: boolean;
+    readonly live: boolean;
+    readonly images?: ReadonlyMap<string, string>;
+    readonly componentBudget: number;
+    readonly bodyBudget: number;
+    readonly omissionReason: 'compact' | 'running_only';
+    readonly overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>;
+  },
+): { elements: CardElement[]; kinds: Array<'tool' | 'thinking' | 'other'> } {
+  const nonEmpty = blocks.filter(b => b.kind === 'tool' || b.kind === 'compaction' || b.content.trim() !== '');
+  if (nonEmpty.length === 0) return { elements: [], kinds: [] };
+
+  const pinned = new Set<number>();
+  const errorIndices: number[] = [];
+  nonEmpty.forEach((b, idx) => {
+    if (b.kind === 'compaction') pinned.add(idx);
+    else if (b.kind === 'tool' && b.tool.status === 'running') pinned.add(idx);
+    else if (b.kind === 'tool' && b.tool.status === 'error') errorIndices.push(idx);
+  });
+  for (const idx of errorIndices.slice(-MAX_PINNED_ERRORS)) pinned.add(idx);
+
+  const noticeFor = (omitted: number): ProcessUnit => ({
+    element: markdown(
+      opts.omissionReason === 'compact'
+        ? `_…较早 ${String(omitted)} 项常规过程已省略（精简模式）_`
+        : `_…较早 ${String(omitted)} 项过程已省略（仅展示近期进度）_`,
+    ),
+    itemCount: 0,
+    kind: 'other',
+  });
+
+  const renderSlice = (cutIndex: number, includePinnedBeforeCut: boolean): ProcessUnit[] => {
+    const selected: Block[] = [];
+    let omittedBefore = 0;
+    for (let i = 0; i < nonEmpty.length; i += 1) {
+      if (i >= cutIndex || (includePinnedBeforeCut && pinned.has(i))) {
+        selected.push(nonEmpty[i]!);
+      } else {
+        omittedBefore += 1;
+      }
+    }
+    const units = processUnits(selected, {
+      compactTools: true,
+      detail: opts.detail,
+      truncateProse: opts.truncateProse,
+      live: opts.live,
+      images: opts.images,
+      overflowAttachments: opts.overflowAttachments,
+    });
+    return omittedBefore > 0 ? [noticeFor(omittedBefore), ...units] : units;
+  };
+
+  const searchCut = (includePinnedBeforeCut: boolean): ProcessUnit[] | null => {
+    let lo = 1;
+    let hi = nonEmpty.length;
+    let best: ProcessUnit[] | null = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const candidate = renderSlice(mid, includePinnedBeforeCut);
+      const els = candidate.map(u => u.element);
+      if (fitsProcessBudget(els, 0, opts.componentBudget, opts.bodyBudget)) {
+        best = candidate;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return best;
+  };
+
+  const bestWithPins = searchCut(true);
+  if (bestWithPins) {
+    return { elements: bestWithPins.map(u => u.element), kinds: bestWithPins.map(u => u.kind) };
+  }
+  const bestSuffixOnly = searchCut(false);
+  if (bestSuffixOnly) {
+    return { elements: bestSuffixOnly.map(u => u.element), kinds: bestSuffixOnly.map(u => u.kind) };
+  }
+  const noticeOnly = [noticeFor(nonEmpty.length)];
+  return { elements: noticeOnly.map(u => u.element), kinds: noticeOnly.map(u => u.kind) };
+}
+
 function fitsProcessBudget(
   elements: readonly CardElement[],
   reserve = 0,
   componentBudget = PROCESS_COMPONENT_BUDGET,
+  bodyBudget = PROCESS_BODY_BUDGET,
 ): boolean {
-  return Buffer.byteLength(JSON.stringify(elements), 'utf8') + reserve <= PROCESS_BODY_BUDGET
-    && estimateComponents(elements) + (reserve > 0 ? 1 : 0) <= componentBudget;
+  return Buffer.byteLength(JSON.stringify(elements), 'utf8') + reserve <= bodyBudget
+    && estimateComponents(elements) + (reserve > 0 ? 1 : 0) <= componentBudget
+    && estimateTables(elements) <= PROCESS_TABLE_BUDGET;
+}
+
+interface ProcessUnitsOptions {
+  readonly compactTools: boolean;
+  readonly detail: CardProcessDetail;
+  readonly truncateProse: boolean;
+  readonly live: boolean;
+  readonly images?: ReadonlyMap<string, string>;
+  readonly overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>;
 }
 
 function processUnits(
   blocks: readonly Block[],
-  compactTools: boolean,
-  live: boolean,
-  images?: ReadonlyMap<string, string>,
-  overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>,
+  opts: ProcessUnitsOptions,
 ): ProcessUnit[] {
+  const { compactTools, detail, truncateProse, live, images, overflowAttachments } = opts;
   const units: ProcessUnit[] = [];
   let tools: ToolEntry[] = [];
   const flushTools = (): void => {
-    if (compactTools) units.push(...compactToolUnits(tools, overflowAttachments));
-    else if (tools.length === 1) units.push({ element: toolPanel(tools[0]!, overflowAttachments), itemCount: 1, kind: 'tool' });
+    if (compactTools) units.push(...compactToolUnits(tools, detail, overflowAttachments));
+    else if (tools.length === 1) units.push({ element: toolPanel(tools[0]!, detail, overflowAttachments), itemCount: 1, kind: 'tool' });
     else if (tools.length > 1) units.push({
       element: processPanel(
         toolGroupTitle(tools),
-        tools.map(tool => toolPanel(tool, overflowAttachments)),
+        tools.map(tool => toolPanel(tool, detail, overflowAttachments)),
         false,
         { icon: toolPresentation(tools[0]!).icon, spacing: 8, titleColor: false },
       ),
@@ -199,7 +346,10 @@ function processUnits(
     if (block.content.trim() === '') continue;
     flushTools();
     const overflow = overflowAttachments?.get(blockKey(block));
-    const content = overflow ? formatOverflowAttachmentMarkdown(overflow) : block.content;
+    const rawContent = overflow ? formatOverflowAttachmentMarkdown(overflow) : block.content;
+    const content = !overflow && truncateProse
+      ? truncateCompactProse(rawContent, block.kind === 'reasoning' ? COMPACT_REASONING_MAX_BYTES : COMPACT_TEXT_MAX_BYTES, block.kind)
+      : rawContent;
     const elements = renderRichText(content, images);
     elements.forEach(element => units.push({ element, itemCount: 1, kind: block.kind === 'reasoning' ? 'thinking' : 'other' }));
   }
@@ -209,6 +359,7 @@ function processUnits(
 
 function compactToolUnits(
   tools: readonly ToolEntry[],
+  detail: CardProcessDetail,
   overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>,
 ): ProcessUnit[] {
   const units: ProcessUnit[] = [];
@@ -231,7 +382,7 @@ function compactToolUnits(
   };
 
   for (const tool of tools) {
-    const entry = compactToolEntry(tool, overflowAttachments);
+    const entry = compactToolEntry(tool, detail, overflowAttachments);
     const candidate = processPanel(
       toolGroupTitle([...batch, tool]),
       [markdown([...entries, entry].join('\n\n'))],
@@ -248,6 +399,7 @@ function compactToolUnits(
 
 function compactToolEntry(
   tool: ToolEntry,
+  detail: CardProcessDetail,
   overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>,
 ): string {
   const presentation = toolPresentation(tool);
@@ -258,15 +410,21 @@ function compactToolEntry(
     return parts.join('\n\n');
   }
   const command = tool.kind === 'command' ? tool.title : presentation.command;
+  const detailCap = detail === 'compact' ? COMPACT_DETAIL_MAX_BYTES : BALANCED_DETAIL_MAX_BYTES;
   const parts = [`**${presentation.header}**`];
   if (command !== undefined) {
-    parts.push(wrapCodeFence(command, 'bash'));
+    const renderedCmd = detail === 'compact' ? truncateBytesWithNotice(command, COMPACT_DETAIL_MAX_BYTES) : command;
+    parts.push(wrapCodeFence(renderedCmd, 'bash'));
     const args = extraToolArguments(tool, command);
-    if (args) parts.push(`**调用参数**\n${wrapCodeFence(truncateWithNotice(args, DETAIL_MAX), 'json')}`);
+    if (args) parts.push(`**调用参数**\n${wrapCodeFence(truncateBytesWithNotice(args, detailCap), 'json')}`);
   } else if (tool.detail !== undefined) {
-    parts.push(`**调用参数**\n${wrapCodeFence(truncateWithNotice(tool.detail, DETAIL_MAX))}`);
+    parts.push(`**调用参数**\n${wrapCodeFence(truncateBytesWithNotice(tool.detail, detailCap))}`);
   } else {
-    parts.push(`**操作**\n${wrapCodeFence(tool.title)}`);
+    parts.push(`**操作**\n${wrapCodeFence(detail === 'compact' ? truncateBytesWithNotice(tool.title, COMPACT_DETAIL_MAX_BYTES) : tool.title)}`);
+  }
+  // Always keep concise error output on failed tools even in compact tool mode.
+  if (tool.status === 'error' && tool.output !== undefined && tool.output !== '') {
+    parts.push(`**错误**\n${wrapCodeFence(truncateBytesWithNotice(tool.output, COMPACT_ERROR_OUTPUT_MAX_BYTES))}`);
   }
   if (tool.exitCode !== undefined && tool.exitCode !== null) parts.push(`**退出码** \`${String(tool.exitCode)}\``);
   return parts.join('\n\n');
@@ -274,6 +432,7 @@ function compactToolEntry(
 
 function toolPanel(
   tool: ToolEntry,
+  detail: CardProcessDetail,
   overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>,
 ): CardElement {
   const presentation = toolPresentation(tool);
@@ -283,7 +442,7 @@ function toolPanel(
         formatOverflowAttachmentMarkdown(overflow),
         ...(tool.exitCode !== undefined && tool.exitCode !== null ? [`**退出码** \`${String(tool.exitCode)}\``] : []),
       ].join('\n\n')
-    : (toolBodyMarkdown(tool) || '_无输出_');
+    : (toolBodyMarkdown(tool, detail) || '_无输出_');
   return processPanel(
     presentation.header,
     [markdown(body)],
@@ -292,21 +451,25 @@ function toolPanel(
   );
 }
 
-function toolBodyMarkdown(tool: ToolEntry): string {
+function toolBodyMarkdown(tool: ToolEntry, detail: CardProcessDetail): string {
   const command = commandFor(tool);
+  const capDetail = (v: string): string =>
+    detail === 'full' ? truncateWithNotice(v, DETAIL_MAX) : truncateBytesWithNotice(v, BALANCED_DETAIL_MAX_BYTES);
+  const capOutput = (v: string): string =>
+    detail === 'full' ? truncateWithNotice(v, OUTPUT_MAX) : truncateBytesWithNotice(v, BALANCED_OUTPUT_MAX_BYTES);
   const parts: string[] = [];
   if (command !== undefined) {
     parts.push(`**命令**\n${wrapCodeFence(command, 'bash')}`);
     const args = extraToolArguments(tool, command);
-    if (args) parts.push(`**调用参数**\n${wrapCodeFence(truncateWithNotice(args, DETAIL_MAX), 'json')}`);
+    if (args) parts.push(`**调用参数**\n${wrapCodeFence(capDetail(args), 'json')}`);
   } else if (tool.detail !== undefined) {
-    parts.push(`**调用参数**\n${wrapCodeFence(truncateWithNotice(tool.detail, DETAIL_MAX))}`);
+    parts.push(`**调用参数**\n${wrapCodeFence(capDetail(tool.detail))}`);
   } else {
     parts.push(`**操作**\n${wrapCodeFence(tool.title)}`);
   }
 
   if (tool.output !== undefined && tool.output !== '') {
-    parts.push(`**${tool.status === 'error' ? '错误' : '输出'}**\n${wrapCodeFence(truncateWithNotice(tool.output, OUTPUT_MAX))}`);
+    parts.push(`**${tool.status === 'error' ? '错误' : '输出'}**\n${wrapCodeFence(capOutput(tool.output))}`);
   } else if (tool.kind === 'search' && tool.status === 'done') {
     parts.push('_（搜索结果已用于作答，不单独回传）_');
   }
@@ -339,6 +502,51 @@ function toolGroupTitle(tools: readonly ToolEntry[]): string {
 
 function truncateWithNotice(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max)}…\n（内容过长，已截断；完整内容 ${String(value.length)} 字符）` : value;
+}
+
+function sliceUtf8Bytes(value: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return { text: value, truncated: false };
+  let bytes = 0;
+  let end = 0;
+  for (const ch of value) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > maxBytes) break;
+    bytes += chBytes;
+    end += ch.length;
+  }
+  return { text: value.slice(0, end), truncated: true };
+}
+
+function truncateBytesWithNotice(value: string, maxBytes: number): string {
+  const { text, truncated } = sliceUtf8Bytes(value, maxBytes);
+  return truncated ? `${text}…\n（内容过长，已截断；完整内容 ${String(value.length)} 字符）` : value;
+}
+
+function closeUnbalancedFence(text: string): string {
+  let openFence: { char: '`' | '~'; length: number } | null = null;
+  for (const line of text.split('\n')) {
+    if (!openFence) {
+      const m = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+      if (m && !(m[1]![0] === '`' && (m[2] ?? '').includes('`'))) {
+        openFence = { char: m[1]![0] as '`' | '~', length: m[1]!.length };
+      }
+    } else {
+      const trimmed = line.replace(/^[ \t]{0,3}/u, '').replace(/[ \t]*$/u, '');
+      if (trimmed.length >= openFence.length && [...trimmed].every(c => c === openFence!.char)) {
+        openFence = null;
+      }
+    }
+  }
+  if (!openFence) return text;
+  return `${text}\n${openFence.char.repeat(openFence.length)}`;
+}
+
+function truncateCompactProse(value: string, maxBytes: number, kind: 'reasoning' | 'text'): string {
+  const { text, truncated } = sliceUtf8Bytes(value, maxBytes);
+  if (!truncated) return value;
+  const closed = closeUnbalancedFence(text.trimEnd());
+  const label = kind === 'reasoning' ? '思考较长' : '内容较长';
+  return `${closed}…\n\n_（${label}，已截断；共 ${String(value.length)} 字）_`;
 }
 
 export function runElapsedMs(state: RunState, now = Date.now()): number | undefined {
@@ -378,4 +586,10 @@ function estimateComponents(elements: readonly CardElement[]): number {
   return elements.reduce((total, element) => total + (element.tag === 'collapsible_panel' ? 4 : 1)
     + (Array.isArray(element.elements) ? estimateComponents(element.elements) : 0)
     + (Array.isArray(element.columns) ? estimateComponents(element.columns) : 0), 0);
+}
+
+function estimateTables(elements: readonly CardElement[]): number {
+  return elements.reduce((total, element) => total + (element.tag === 'table' ? 1 : 0)
+    + (Array.isArray(element.elements) ? estimateTables(element.elements) : 0)
+    + (Array.isArray(element.columns) ? estimateTables(element.columns) : 0), 0);
 }
