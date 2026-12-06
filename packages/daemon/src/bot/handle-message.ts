@@ -278,7 +278,6 @@ import {
 } from '../project/registry';
 import { bindModeFor, createProject, CreatedButUnsavedError, CreationOutcomeUnknownError, joinExistingGroup, type GroupInvitee } from '../project/lifecycle';
 export { bindModeFor } from '../project/lifecycle';
-import { refreshBranch } from '../project/announcement';
 import { leaveChat, transferOwnership } from '../project/group-ops';
 import {
   addRecall,
@@ -4552,8 +4551,6 @@ export function createOrchestrator(
       const reaction = goal ? undefined : runReaction(msg.messageId, !sema.hasFree());
       const cwd = workCwd(project);
       const perm = turnPerm(project);
-      // lazy banner branch refresh (design §3.2) — best-effort, non-blocking
-      if (project) void trackTask(refreshBranch(channel, project).catch(() => undefined));
       // Pick the default model FROM THE PROJECT'S BACKEND — a claude project must
       // not be handed codex's default ('gpt-5.5'). Unset backend → codex, as before.
       const be = groupBackend(project);
@@ -7149,7 +7146,7 @@ export function createOrchestrator(
       const result = serialCreate(async signal => {
         const directory = request.directory === undefined ? undefined : await realpath(request.directory);
         if (directory !== undefined && !(await stat(directory)).isDirectory()) throw new AdminWriteError('所选文件夹不是目录');
-        const project = await createProject(channel, { requestId: request.requestId, requestSignature: signature, bot, botName: channel.botIdentity?.name, name: request.name, invitee, existingPath: directory, project: request.project, projectsRootDir: cfg.preferences?.projectsRootDir, kind: request.kind, noMention: request.noMention, backend: request.backend, judge: request.judge, mode: request.mode ?? bindModeFor(request.backend), signal });
+        const project = await createProject(channel, { requestId: request.requestId, requestSignature: signature, bot, botName: channel.botIdentity?.name, name: request.name, invitee, existingPath: directory, project: request.project, projectsRootDir: cfg.preferences?.projectsRootDir, kind: request.kind, noMention: request.noMention, backend: request.backend, judge: request.judge, mode: request.mode ?? bindModeFor(request.backend), ...(request.welcomeMessage !== undefined ? { welcomeMessage: request.welcomeMessage } : {}), signal });
         return { ok: true, project: projectView(project) };
       }).catch((error: unknown) => {
         // Every refusal crosses IPC as the bot's own word; a result not known stays a plain error, which the RPC

@@ -353,3 +353,64 @@ it('renders Provider as a dropdown with icons and sends explicitly selected perm
     expect(request).toHaveBeenLastCalledWith(expect.objectContaining({tool: 'antigravity', mode: 'write'}));
   }
 });
+
+it('defaults to silent onboarding (omitting welcomeMessage) and sends optional edited welcomeMessage on create and bind', async () => {
+  const tools: ToolState[] = [
+    {tool: 'codex', installation: 'installed', authentication: 'signedIn', version: '1'},
+    {tool: 'claude', installation: 'installed', authentication: 'signedIn', version: '1'},
+  ];
+
+  // 1. Default silent mode omits welcomeMessage for both create and bind.
+  for (const bind of [false, true]) {
+    harness.state = []; harness.refs = []; harness.memos = []; harness.effects = [];
+    let ui = render(bind, tools);
+    expect(ui.submit.props.children).toBe(bind ? '连接' : '创建并连接');
+    const welcomeChoice = ui.all.find(node => node.props.label === '入群消息' && node.props.onChange)!;
+    expect(welcomeChoice.props.value).toBe('silent');
+    ui.name.props.onChange({target: {value: '静默群'}});
+    ui.conversation.props.onChange('threads');
+    ui = render(bind, tools);
+    await ui.submit.props.onClick();
+    const call = (bind ? harness.client.run : harness.client.collaboration).mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(call).not.toHaveProperty('welcomeMessage');
+  }
+
+  // 2. Switching to send prefills dynamic default, tracks edits, blocks blank/overlong, and sends welcomeMessage.
+  for (const bind of [false, true]) {
+    harness.state = []; harness.refs = []; harness.memos = []; harness.effects = [];
+    let ui = render(bind, tools);
+    ui.name.props.onChange({target: {value: '欢迎群'}});
+    ui.conversation.props.onChange('threads');
+    ui.provider.props.onChange('claude');
+    const welcomeChoice = ui.all.find(node => node.props.label === '入群消息' && node.props.onChange)!;
+    welcomeChoice.props.onChange('send');
+    ui = render(bind, tools);
+    expect(ui.submit.props.children).toBe(bind ? '连接并发送入群消息' : '创建并发送入群消息');
+    let editor = ui.all.find(node => 'canReset' in node.props && 'onReset' in node.props)!;
+    expect(editor.props.value).toContain('**Claude**');
+    expect(editor.props.value).toContain('https://vonvon.bot/docs/commands/');
+    expect(editor.props.canReset).toBe(false);
+
+    // Blank message blocks submit.
+    editor.props.onChange('   ');
+    ui = render(bind, tools);
+    editor = ui.all.find(node => 'canReset' in node.props && 'onReset' in node.props)!;
+    expect(editor.props.error).toContain('请输入入群消息');
+    expect(ui.submit.props.disabled).toBe(true);
+
+    // Reset restores dynamic default.
+    editor.props.onReset();
+    ui = render(bind, tools);
+    editor = ui.all.find(node => 'canReset' in node.props && 'onReset' in node.props)!;
+    expect(editor.props.canReset).toBe(false);
+    expect(editor.props.value).toContain('**Claude**');
+
+    // Custom message sends cleanly.
+    editor.props.onChange('欢迎加入 **海外项目群**\n- 直接 @ 我');
+    ui = render(bind, tools);
+    expect(ui.submit.props.disabled).toBe(false);
+    await ui.submit.props.onClick();
+    const call = (bind ? harness.client.run : harness.client.collaboration).mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(call.welcomeMessage).toBe('欢迎加入 **海外项目群**\n- 直接 @ 我');
+  }
+});

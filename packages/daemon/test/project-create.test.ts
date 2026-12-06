@@ -86,7 +86,7 @@ describe('createProject for a person named by union_id', () => {
 });
 
 describe('s36d1 createProject', () => {
-  it('saves a new group in a stable directory under the bot, before the admin, announcement and welcome', async () => {
+  it('saves a new group in a stable directory under the bot, silently adds only the docs tab (no welcome, pin, menu, or announcement)', async () => {
     let savedAtAdmin: unknown;
     const fake = fakeLark(request => {
       if (request.path.endsWith('/managers/add_managers')) savedAtAdmin = JSON.parse(readFileSync(paths.projectsFile, 'utf8')).projects.some((p: { name: string }) => p.name === 'Stable');
@@ -102,8 +102,28 @@ describe('s36d1 createProject', () => {
     expect(fake.creates()).toHaveLength(1);
     expect(fake.creates()[0]).toMatchObject({ params: { user_id_type: 'open_id', uuid: value.requestId }, data: { name: 'Stable', user_id_list: ['ou_owner'] } });
     expect(savedAtAdmin).toBe(true);
-    expect(fake.requests.map(r => r.path)).toEqual(expect.arrayContaining(['/open-apis/im/v1/messages', `/open-apis/docx/v1/chats/${project.chatId}/announcement/blocks`]));
+    const pathsCalled = fake.requests.map(r => r.path);
+    expect(pathsCalled).toContain(`/open-apis/im/v1/chats/${project.chatId}/chat_tabs`);
+    expect(pathsCalled).not.toContain('/open-apis/im/v1/messages');
+    expect(pathsCalled).not.toContain('/open-apis/im/v1/pins');
+    expect(pathsCalled.some(p => p.includes('/announcement/'))).toBe(false);
+    expect(pathsCalled.some(p => p.includes('/menu_tree'))).toBe(false);
+    const tabCall = fake.requests.find(r => r.path === `/open-apis/im/v1/chats/${project.chatId}/chat_tabs`);
+    expect(tabCall?.data).toEqual({ chat_tabs: [{ tab_name: '👈 使用说明', tab_type: 'url', tab_content: { url: 'https://vonvon.bot/docs/commands/' } }] });
     expect(fake.open()).toBe(0);
+  });
+
+  it('posts an optional welcomeMessage as Feishu post(md) without pinning, menu, or announcement', async () => {
+    const fake = fakeLark();
+    const project = await createProject({ rawClient: fake.client }, input('WithWelcome', { welcomeMessage: '欢迎加入 **新群**\n- 直接开始' }));
+    const msgCall = fake.requests.find(r => r.method === 'POST' && r.path === '/open-apis/im/v1/messages');
+    expect(msgCall).toBeDefined();
+    expect(msgCall?.data).toMatchObject({ receive_id: project.chatId, msg_type: 'post' });
+    const parsedContent = JSON.parse((msgCall?.data as { content: string }).content);
+    expect(parsedContent).toEqual({ zh_cn: { title: '', content: [[{ tag: 'md', text: '欢迎加入 **新群**\n- 直接开始' }]] } });
+    expect(fake.requests.some(r => r.path === '/open-apis/im/v1/pins')).toBe(false);
+    expect(fake.requests.some(r => r.path.includes('/announcement/'))).toBe(false);
+    expect(fake.requests.some(r => r.path.includes('/menu_tree'))).toBe(false);
   });
 
   it.each([['qa', false], ['write', true]] as const)('creates %s with tier-derived network %s', async (mode, network) => {
@@ -203,61 +223,29 @@ describe('s36d1 createProject', () => {
     expect(fake.open()).toBe(0);
   });
 
-  it('cuts the announcement and welcome at the budget instead of retrying them', async () => {
+  it('cuts a stalled welcome or docs tab call at the creation budget and returns the saved project', async () => {
     const fake = fakeLark(request => {
       if (request.method === 'POST' && request.path === '/open-apis/im/v1/chats') return wait(300).then(() => ({ code: 0, data: { chat_id: 'oc_slow' } }));
-      if (request.path.endsWith('/announcement/blocks')) return stall();
+      if (request.path === '/open-apis/im/v1/messages') return stall();
       return undefined;
     });
     const started = Date.now();
-    const project = await createProject({ rawClient: fake.client }, input('Slow create', { timeoutMs: 2_000 }));
-    // Retrying would add 8 s of backoff on top of the 2 s budget.
-    expect(Date.now() - started).toBeLessThan(4_000);
+    const project = await createProject({ rawClient: fake.client }, input('Slow create', { timeoutMs: 1_200, welcomeMessage: 'hello' }));
+    expect(Date.now() - started).toBeLessThan(3_000);
     expect(project.chatId).toBe('oc_slow');
-    expect(fake.requests.filter(r => r.path.endsWith('/announcement/blocks'))).toHaveLength(1);
-    expect(fake.requests.filter(r => r.path === '/open-apis/im/v1/messages')).toEqual([]);
-  });
-
-  it('begins no announcement backoff that would end past the budget', async () => {
-    let deadline = 0, failedAt = 0;
-    const fake = fakeLark(async request => {
-      // Each request carries what is left of the budget.
-      if (!deadline) deadline = performance.now() + (request.timeout ?? 0);
-      if (request.method === 'GET' && request.path.endsWith('/announcement/blocks')) {
-        // Fail with less time left than the first backoff, 800 ms, would take.
-        await wait(Math.max(0, deadline - 700 - performance.now()));
-        failedAt = performance.now();
-        throw httpError(500, { code: 1771002, msg: 'not ready' });
-      }
-      return undefined;
-    });
-    const project = await createProject({ rawClient: fake.client }, input('Short budget', { timeoutMs: 3_000 }));
-    const ended = performance.now();
-    expect(project.name).toBe('Short budget');
-    expect(failedAt).toBeGreaterThan(0);
-    // Not: sleep 800 ms, wake past the deadline, and only then find the budget gone.
-    expect(ended).toBeLessThan(deadline);
-    expect(ended - failedAt).toBeLessThan(400);
-    expect(fake.requests.filter(r => r.path.endsWith('/announcement/blocks'))).toHaveLength(1);
+    expect(fake.requests.filter(r => r.path === '/open-apis/im/v1/messages')).toHaveLength(1);
     expect(fake.open()).toBe(0);
   });
 
-  it('cuts an announcement backoff short when the creation is stopped', async () => {
-    const lists: number[] = [];
-    const fake = fakeLark(request => {
-      if (request.method === 'GET' && request.path.endsWith('/announcement/blocks')) { lists.push(performance.now()); throw httpError(500, { code: 1771002, msg: 'not ready' }); }
-      return undefined;
-    });
+  it('cuts a stalled onboarding tab call short when the creation is stopped', async () => {
+    const fake = fakeLark(request => request.path.endsWith('/chat_tabs') ? stall() : undefined);
     const stop = new AbortController();
-    const creating = createProject({ rawClient: fake.client }, input('Stopped backoff', { signal: stop.signal }));
-    // The second try failed: the next wait is 1600 ms.
-    await vi.waitFor(() => expect(lists).toHaveLength(2), { timeout: 10_000 });
-    await wait(50);
+    const creating = createProject({ rawClient: fake.client }, input('Stopped tab', { signal: stop.signal }));
+    await vi.waitFor(() => expect(fake.requests.some(r => r.path.endsWith('/chat_tabs'))).toBe(true), { timeout: 10_000 });
     const stoppedAt = performance.now();
     stop.abort();
-    expect(await creating).toMatchObject({ name: 'Stopped backoff', origin: 'created' });
+    expect(await creating).toMatchObject({ name: 'Stopped tab', origin: 'created' });
     expect(performance.now() - stoppedAt).toBeLessThan(500);
-    expect(lists).toHaveLength(2);
     expect(fake.open()).toBe(0);
   });
 

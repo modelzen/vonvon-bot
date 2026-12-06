@@ -3,7 +3,8 @@ import type { LarkChannel } from '@larksuiteoapi/node-sdk';
 import { DISCOVERY_SCOPES, GRANT_SCOPES, REQUIRED_SCOPES, SCOPE_LABELS } from '../src/config/scopes';
 import { OPTIONAL_EVENTS, REQUIRED_EVENTS } from '../src/utils/event-diagnosis';
 import { classifyReaction, CONTINUE_EMOJIS, STOP_EMOJIS } from '../src/bot/handle-message';
-import { onboardGroup, sidebarPcUrl } from '../src/project/onboarding';
+import { buildWelcomePostContent, HELP_DOC_URL, onboardGroup } from '../src/project/onboarding';
+import { VONVON_COMMANDS_DOC_URL } from '@vonvon/protocol';
 import type { Project } from '../src/project/registry';
 
 // ── M-6 群内可发现性三件套：scope / 事件清单 ─────────────────────────
@@ -52,41 +53,44 @@ describe('classifyReaction（运行中 OK/DONE=终止，终态 👍=继续）', 
   });
 });
 
-// ── 群菜单 onboarding ────────────────────────────────────────────────
-
-describe('sidebarPcUrl（PC 端 applink sidebar-semi 前缀）', () => {
-  it('前缀正确且原 URL 被编码（含 & / # 不会污染外层 query）', () => {
-    const url = 'https://my.feishu.cn/wiki/x?a=1&b=2#frag';
-    const link = sidebarPcUrl(url);
-    expect(link.startsWith('https://applink.feishu.cn/client/web_url/open?mode=sidebar-semi&url=')).toBe(true);
-    expect(link).toContain(encodeURIComponent(url));
-    expect(link).not.toContain('b=2#'); // 原样拼接会出现的形态
-  });
-});
+// ── 群 onboarding（默认静默 + 可选 post(md) 入群消息 + 新建群仅保留使用说明 Tab）──
 
 interface FakeCalls {
-  menuPayloads: unknown[];
-  tabCount: number;
+  messages: unknown[];
+  pins: unknown[];
+  tabs: unknown[];
+  menus: unknown[];
 }
 
-/** onboardGroup 所需的最小 rawClient 假件；menuFail 时 chatMenuTree.create 抛错。 */
-function fakeChannel(calls: FakeCalls, menuFail = false): LarkChannel {
+/** onboardGroup 所需的最小 rawClient 假件；tabFail 时 chatTab.create 抛错，messageFail 时 message.create 抛错。 */
+function fakeChannel(calls: FakeCalls, opts: { tabFail?: boolean; messageFail?: boolean } = {}): LarkChannel {
   return {
     rawClient: {
       im: {
         v1: {
-          message: { create: async () => ({ data: { message_id: 'om_welcome' } }) },
-          pin: { create: async () => ({}) },
+          message: {
+            create: async (payload: unknown) => {
+              if (opts.messageFail) throw new Error('welcome send failed');
+              calls.messages.push(payload);
+              return { data: { message_id: 'om_welcome' } };
+            },
+          },
+          pin: {
+            create: async (payload: unknown) => {
+              calls.pins.push(payload);
+              return {};
+            },
+          },
           chatTab: {
-            create: async () => {
-              calls.tabCount++;
+            create: async (payload: unknown) => {
+              if (opts.tabFail) throw new Error('99991672 no permission: im:chat.tabs:write_only');
+              calls.tabs.push(payload);
               return {};
             },
           },
           chatMenuTree: {
             create: async (payload: unknown) => {
-              if (menuFail) throw new Error('99991672 no permission: im:chat.menu_tree:write_only');
-              calls.menuPayloads.push(payload);
+              calls.menus.push(payload);
               return {};
             },
           },
@@ -100,51 +104,82 @@ function project(origin: 'created' | 'joined' = 'created'): Project {
   return { name: 'p', chatId: 'oc_x', cwd: '/tmp/p', blank: false, createdAt: 0, origin };
 }
 
-describe('onboardGroup 群菜单（M-6）', () => {
-  it('created 群：挂「🤖 Codex」REDIRECT_LINK 菜单，PC 链接带 sidebar-semi 前缀', async () => {
-    const calls: FakeCalls = { menuPayloads: [], tabCount: 0 };
+describe('onboardGroup（默认静默、可选 post(md) 入群消息与群装饰清理）', () => {
+  it('使用说明链接指向 Vonvon Bot 官方命令文档', () => {
+    expect(HELP_DOC_URL).toBe('https://vonvon.bot/docs/commands/');
+    expect(HELP_DOC_URL).toBe(VONVON_COMMANDS_DOC_URL);
+  });
+
+  it('created 群默认静默：不发欢迎消息、不 Pin、不建群底部菜单，只保留使用说明 Tab', async () => {
+    const calls: FakeCalls = { messages: [], pins: [], tabs: [], menus: [] };
     await onboardGroup(fakeChannel(calls), project());
-    expect(calls.menuPayloads).toHaveLength(1);
-    const p = calls.menuPayloads[0] as {
-      path: { chat_id: string };
+    expect(calls.messages).toHaveLength(0);
+    expect(calls.pins).toHaveLength(0);
+    expect(calls.menus).toHaveLength(0);
+    expect(calls.tabs).toHaveLength(1);
+    expect(calls.tabs[0]).toEqual({
+      path: { chat_id: 'oc_x' },
       data: {
-        menu_tree: {
-          chat_menu_top_levels: {
-            chat_menu_item: {
-              action_type: string;
-              name: string;
-              redirect_link: { common_url: string; pc_url: string };
-            };
-          }[];
-        };
-      };
-    };
-    expect(p.path.chat_id).toBe('oc_x');
-    const item = p.data.menu_tree.chat_menu_top_levels[0]!.chat_menu_item;
-    expect(item.action_type).toBe('REDIRECT_LINK');
-    expect(item.name).toBe('🤖 Codex');
-    expect(item.redirect_link.pc_url).toBe(sidebarPcUrl(item.redirect_link.common_url));
-    expect(item.redirect_link.pc_url).toContain('mode=sidebar-semi');
+        chat_tabs: [{ tab_name: '👈 使用说明', tab_type: 'url', tab_content: { url: 'https://vonvon.bot/docs/commands/' } }],
+      },
+    });
   });
 
-  it('claude-agent 群：菜单名按后端展示名 → 「🤖 Claude」', async () => {
-    const calls: FakeCalls = { menuPayloads: [], tabCount: 0 };
-    await onboardGroup(fakeChannel(calls), { ...project(), backend: 'claude-agent' });
-    const item = (calls.menuPayloads[0] as { data: { menu_tree: { chat_menu_top_levels: { chat_menu_item: { name: string } }[] } } })
-      .data.menu_tree.chat_menu_top_levels[0]!.chat_menu_item;
-    expect(item.name).toBe('🤖 Claude');
+  it('created 群传入 welcomeMessage：以飞书原生 post(tag: md) 普通富文本发出且不 Pin、不建菜单', async () => {
+    const calls: FakeCalls = { messages: [], pins: [], tabs: [], menus: [] };
+    await onboardGroup(fakeChannel(calls), project(), { welcomeMessage: '欢迎加入 **海外项目群**\r\n- 直接 `@我` 开始\n1. 查看进度' });
+    expect(calls.messages).toHaveLength(1);
+    expect(calls.messages[0]).toEqual({
+      params: { receive_id_type: 'chat_id' },
+      data: {
+        receive_id: 'oc_x',
+        msg_type: 'post',
+        content: buildWelcomePostContent('欢迎加入 **海外项目群**\n- 直接 `@我` 开始\n1. 查看进度'),
+      },
+    });
+    expect(JSON.parse((calls.messages[0] as { data: { content: string } }).data.content)).toEqual({
+      zh_cn: {
+        title: '',
+        content: [[{ tag: 'md', text: '欢迎加入 **海外项目群**\n- 直接 `@我` 开始\n1. 查看进度' }]],
+      },
+    });
+    expect(calls.pins).toHaveLength(0);
+    expect(calls.menus).toHaveLength(0);
+    expect(calls.tabs).toHaveLength(1);
   });
 
-  it('joined 群（bot 是普通成员）不动群结构：不挂菜单也不加 Tab', async () => {
-    const calls: FakeCalls = { menuPayloads: [], tabCount: 0 };
-    await onboardGroup(fakeChannel(calls), project('joined'));
-    expect(calls.menuPayloads).toHaveLength(0);
-    expect(calls.tabCount).toBe(0);
+  it('入群消息里的 <at id=all> 等裸标签会被安全中性化，避免意外全员提醒', async () => {
+    const calls: FakeCalls = { messages: [], pins: [], tabs: [], menus: [] };
+    await onboardGroup(fakeChannel(calls), project('joined'), { welcomeMessage: '通知 <at id=all>所有人</at>' });
+    expect(calls.messages).toHaveLength(1);
+    const body = JSON.parse((calls.messages[0] as { data: { content: string } }).data.content);
+    expect(body.zh_cn.content[0][0].text).not.toContain('<at');
+    expect(body.zh_cn.content[0][0].text).toContain('@所有人');
   });
 
-  it('缺 scope（create 抛错）优雅降级：不 throw，其余 onboarding 照常', async () => {
-    const calls: FakeCalls = { menuPayloads: [], tabCount: 0 };
-    await expect(onboardGroup(fakeChannel(calls, true), project())).resolves.toBeUndefined();
-    expect(calls.tabCount).toBe(1); // 菜单失败不影响 Tab 已先行完成
+  it('joined 群默认静默且不动群结构；仅传入 welcomeMessage 时发一条普通富文本消息', async () => {
+    const silentCalls: FakeCalls = { messages: [], pins: [], tabs: [], menus: [] };
+    await onboardGroup(fakeChannel(silentCalls), project('joined'));
+    expect(silentCalls.messages).toHaveLength(0);
+    expect(silentCalls.pins).toHaveLength(0);
+    expect(silentCalls.tabs).toHaveLength(0);
+    expect(silentCalls.menus).toHaveLength(0);
+
+    const customCalls: FakeCalls = { messages: [], pins: [], tabs: [], menus: [] };
+    await onboardGroup(fakeChannel(customCalls), project('joined'), { welcomeMessage: '大家好，欢迎使用！' });
+    expect(customCalls.messages).toHaveLength(1);
+    expect(customCalls.pins).toHaveLength(0);
+    expect(customCalls.tabs).toHaveLength(0);
+    expect(customCalls.menus).toHaveLength(0);
+  });
+
+  it('消息发送或建 Tab 失败时优雅降级：不 throw，互不阻断', async () => {
+    const calls: FakeCalls = { messages: [], pins: [], tabs: [], menus: [] };
+    await expect(onboardGroup(fakeChannel(calls, { messageFail: true }), project(), { welcomeMessage: 'hello' })).resolves.toBeUndefined();
+    expect(calls.tabs).toHaveLength(1);
+
+    const calls2: FakeCalls = { messages: [], pins: [], tabs: [], menus: [] };
+    await expect(onboardGroup(fakeChannel(calls2, { tabFail: true }), project(), { welcomeMessage: 'hello' })).resolves.toBeUndefined();
+    expect(calls2.messages).toHaveLength(1);
   });
 });

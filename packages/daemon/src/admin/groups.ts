@@ -1,4 +1,4 @@
-import {BUILTIN_BACKEND_IDS, groupDecisionSchema, type GroupDecision} from '@vonvon/protocol';
+import {BUILTIN_BACKEND_IDS, groupDecisionSchema, normalizeWelcomeMessage, welcomeMessageSchema, type GroupDecision} from '@vonvon/protocol';
 import { createTopicContext } from '../bot/topic-context';
 import { createNameBook } from '../bot/names';
 import { paths } from '../config/paths';
@@ -26,6 +26,7 @@ export interface BindGroupInput {
   /** 免@; left out → 3.4's default for `kind`. 智能 has none and refuses it. */
   noMention?: boolean;
   judge?: GroupDecision;
+  welcomeMessage?: string;
 }
 export type AdminGroupOp = { kind: 'joinedGroups'; cursor?: string } | { kind: 'groupMembers'; chatId: string; cursor?: string } | { kind: 'bindGroup'; input: BindGroupInput };
 export interface JoinedGroups {
@@ -53,8 +54,8 @@ export class InvalidGroupInput extends Error { readonly code = 'INVALID_GROUP_IN
 export const SMART_NO_MENTION = '智能开话题由 Bot 判断回不回，没有免 @';
 
 export function parseBindGroupInput(raw: Record<string, unknown>): BindGroupInput {
-  const { chatId, projectName, directory, project, backend, kind, mode, noMention, judge } = raw;
-  if (Object.keys(raw).some(key => !['chatId', 'projectName', 'directory', 'project', 'backend', 'kind', 'mode', 'noMention', 'judge'].includes(key)) ||
+  const { chatId, projectName, directory, project, backend, kind, mode, noMention, judge, welcomeMessage } = raw;
+  if (Object.keys(raw).some(key => !['chatId', 'projectName', 'directory', 'project', 'backend', 'kind', 'mode', 'noMention', 'judge', 'welcomeMessage'].includes(key)) ||
       (project !== undefined && (!isProjectId(project) || directory !== undefined)) ||
       typeof chatId !== 'string' || !/^oc_[\w-]{1,200}$/.test(chatId) ||
       typeof projectName !== 'string' || !projectName.trim() || projectName.length > 200 || /[\x00-\x1f]/.test(projectName) ||
@@ -65,8 +66,9 @@ export function parseBindGroupInput(raw: Record<string, unknown>): BindGroupInpu
     throw new InvalidGroupInput('群绑定参数无效');
   }
   if (judge !== undefined && !groupDecisionSchema.safeParse(judge).success) throw new InvalidGroupInput('决策模型设置无效');
+  if (welcomeMessage !== undefined && !welcomeMessageSchema.safeParse(welcomeMessage).success) throw new InvalidGroupInput('入群消息无效或超过长度限制');
   if (kind === 'smart' && noMention !== undefined) throw new InvalidGroupInput(SMART_NO_MENTION);
-  return { chatId, projectName: projectName.trim(), directory, ...(project === undefined ? {} : { project }), backend, kind, ...(mode === undefined ? {} : { mode }), ...(judge === undefined ? {} : {judge: groupDecisionSchema.parse(judge)}), ...(noMention === undefined ? {} : { noMention }) };
+  return { chatId, projectName: projectName.trim(), directory, ...(project === undefined ? {} : { project }), backend, kind, ...(mode === undefined ? {} : { mode }), ...(judge === undefined ? {} : {judge: groupDecisionSchema.parse(judge)}), ...(noMention === undefined ? {} : { noMention }), ...(welcomeMessage === undefined ? {} : { welcomeMessage: normalizeWelcomeMessage(welcomeMessage as string) }) };
 }
 
 export function parseJoinedGroups(raw: unknown): JoinedGroups {
@@ -134,7 +136,7 @@ export function createGroupExecutor(channel: LarkChannel, identity: BotIdentity,
     if (membership.code !== 0 || typeof membership.data?.is_in_chat !== 'boolean') refused('bind-group', membership, '无法确认机器人群成员身份');
     if (!membership.data.is_in_chat) throw new AdminWriteError('机器人不在此群中');
     try {
-      return await joinExistingGroup(channel, { bot, name: input.projectName, chatId: input.chatId, existingPath: directory, project: input.project, projectsRootDir, backend: input.backend, kind: input.kind, noMention: input.noMention, judge: input.judge, mode: input.mode ?? bindModeFor(input.backend) }, location);
+      return await joinExistingGroup(channel, { bot, name: input.projectName, chatId: input.chatId, existingPath: directory, project: input.project, projectsRootDir, backend: input.backend, kind: input.kind, noMention: input.noMention, judge: input.judge, mode: input.mode ?? bindModeFor(input.backend), ...(input.welcomeMessage !== undefined ? { welcomeMessage: input.welcomeMessage } : {}) }, location);
     } catch (error) {
       throw new AdminWriteError(error instanceof Error ? error.message : '群绑定失败');
     }
