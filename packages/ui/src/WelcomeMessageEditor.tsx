@@ -13,7 +13,7 @@ import Link from '@tiptap/extension-link';
 import { BulletList, ListItem, ListKeymap, OrderedList } from '@tiptap/extension-list';
 import { Placeholder, UndoRedo } from '@tiptap/extensions';
 import { normalizeWelcomeMessage, WELCOME_MESSAGE_MAX_LENGTH } from '@vonvon/protocol';
-import { isSafeLinkHref, markdownToWelcomeDoc, welcomeDocToMarkdown } from './welcome-message-markdown';
+import { isSafeLinkHref, markdownToWelcomeDoc, normalizeWelcomeLinkInput, welcomeDocToMarkdown } from './welcome-message-markdown';
 import { Button } from './reference/components/ui';
 import './welcome-message-editor.css';
 
@@ -145,11 +145,10 @@ export default function WelcomeMessageEditor({
     editor?.commands.focus();
   }
 
-  const validLink = Boolean(linkDraft?.label.trim() && isSafeLinkHref(linkDraft.href));
+  const href = linkDraft?.label.trim() ? normalizeWelcomeLinkInput(linkDraft.href) : undefined;
   function applyLink() {
-    if (!editor || disabled || !linkDraft || !validLink) return;
+    if (!editor || disabled || !linkDraft || !href) return;
     const { from, to, label } = linkDraft;
-    const href = linkDraft.href.trim();
     const { doc, storedMarks } = editor.state;
     const chain = editor.chain().focus();
     if (from !== to && doc.textBetween(from, to) === label) {
@@ -276,10 +275,10 @@ export default function WelcomeMessageEditor({
             </label>
             <label>
               链接地址
-              <input autoFocus={linkDraft.from !== linkDraft.to} type="url" placeholder="https://example.com"
+              <input autoFocus={linkDraft.from !== linkDraft.to} type="text" inputMode="url" autoComplete="url" placeholder="example.com"
                 value={linkDraft.href} disabled={disabled} onChange={event => setLinkDraft({...linkDraft, href:event.target.value})}/>
             </label>
-            <Button type="submit" size="sm" disabled={disabled || !validLink}>应用链接</Button>
+            <Button type="submit" size="sm" disabled={disabled || !href}>应用链接</Button>
             <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={closeLink}>取消</Button>
           </form>
         )}

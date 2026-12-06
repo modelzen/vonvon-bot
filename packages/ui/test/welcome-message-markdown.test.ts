@@ -10,7 +10,7 @@ import Code from '@tiptap/extension-code';
 import Link from '@tiptap/extension-link';
 import { BulletList, ListItem, OrderedList } from '@tiptap/extension-list';
 import { buildDefaultWelcomeMessage } from '@vonvon/protocol';
-import { isSafeLinkHref, markdownToWelcomeDoc, welcomeDocToMarkdown } from '../src/welcome-message-markdown';
+import { isSafeLinkHref, markdownToWelcomeDoc, normalizeWelcomeLinkInput, welcomeDocToMarkdown } from '../src/welcome-message-markdown';
 
 /** Real Tiptap / ProseMirror schema matching WelcomeMessageEditor. */
 const editorSchema = getSchema([
@@ -335,6 +335,17 @@ describe('welcome-message-markdown', () => {
 
     const { reparsed } = roundTripDoc(doc);
     expect(reparsed).toEqual(normalizeDoc(doc));
+  });
+
+  it('defaults a bare address to HTTP while retaining explicit HTTP and HTTPS', () => {
+    expect(normalizeWelcomeLinkInput('  example.com/guide?section=1  ')).toBe('http://example.com/guide?section=1');
+    expect(normalizeWelcomeLinkInput('localhost:8080/help')).toBe('http://localhost:8080/help');
+    expect(normalizeWelcomeLinkInput('[::1]:8080/help')).toBe('http://[::1]:8080/help');
+    expect(normalizeWelcomeLinkInput('http://example.com')).toBe('http://example.com');
+    expect(normalizeWelcomeLinkInput('https://example.com')).toBe('https://example.com');
+    for (const address of ['', 'not a URL', '/relative', 'https://', 'javascript:123', 'ftp://example.com', 'user:pass@example.com']) {
+      expect(normalizeWelcomeLinkInput(address)).toBeUndefined();
+    }
   });
 
   it('strictly filters unsafe link protocols in both parser, serializer, and isSafeLinkHref', () => {
