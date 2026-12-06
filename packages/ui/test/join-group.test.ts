@@ -107,6 +107,9 @@ it('s36b2: shows topic binding choices and read-only permissions when binding', 
   // devices-ui-2 4.10: a new group is 完全访问, so creating says so with the warning (main 必败).
   expect(create).toContain('完全访问');
   expect(create).toContain(FULL_ACCESS_WARNING);
+  expect(create).toContain('入群消息');
+  expect(create).toContain('不发送');
+  expect(topic).not.toContain('连接并发送欢迎卡片');
   expect(render(true, false).match(/role="radio"/g)).toHaveLength(3);
 });
 

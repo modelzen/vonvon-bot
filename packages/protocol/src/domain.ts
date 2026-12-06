@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {groupDecisionSchema} from "./group-decision.js";
+import {welcomeMessageSchema} from "./welcome-message.js";
 import { botDiagnosticsSchema } from "./diagnostics.js";
 import { applicationCrashesSchema, crashPauseSchema, lockHeldSchema } from "./crash.js";
 import { BUILTIN_PROVIDER_TOOLS } from "./providers.js";
@@ -105,6 +106,7 @@ export const commandSchema = z.discriminatedUnion("type", [
       mode: permissionSchema.optional(),
       judge: groupDecisionSchema.optional(),
       response: replyModeSchema.optional(),
+      welcomeMessage: welcomeMessageSchema.optional(),
     })
     .strict(),
   z

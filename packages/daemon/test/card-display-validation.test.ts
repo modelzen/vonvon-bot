@@ -6,6 +6,11 @@ it('checks the default configuration across native running and terminal render s
   const config=defaultCardDisplay();
   expect(await assertValidCardDisplay(config)).toEqual(config);
 });
+it.each(['compact', 'balanced', 'full'] as const)('accepts cardDisplay with processDetail=%s', async (processDetail) => {
+  const base = defaultCardDisplay();
+  const config = { ...base, reply: { streamText: true, collapseAfterRun: true, processDetail } };
+  expect(await assertValidCardDisplay(config)).toEqual(config);
+});
 it('checks custom reminder labels in both clickable and confirmed states before saving',async()=>{
   const config=defaultCardDisplay();
   const reminder=config.blocks.find(block=>block.kind==='reminder')!;

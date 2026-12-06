@@ -8,13 +8,19 @@ import {FeishuCardPreview} from '../src/settings/card-display/FeishuCardPreview'
 import {defaultCardDisplay, type CardDisplayEditorDraft} from '../src/settings/card-display/card-display-model';
 
 type Bank = {state: unknown[]; refs: Array<{current: unknown}>};
-const h = vi.hoisted(() => ({banks:{} as Record<string, Bank>, key:'', si:0, ri:0, drafts:new Map<string, any>()}));
+const h = vi.hoisted(() => ({banks:{} as Record<string, Bank>, key:'', si:0, ri:0, drafts:new Map<string, any>(), destination:undefined as (() => void) | undefined}));
 vi.mock('react', async original => ({...await original<typeof import('react')>(),
   useState:(initial: unknown) => {const bank = h.banks[h.key]!; const i = h.si++; if (!(i in bank.state)) bank.state[i] = typeof initial === 'function' ? initial() : initial; return [bank.state[i], (next: unknown) => {bank.state[i] = typeof next === 'function' ? next(bank.state[i]) : next;}];},
   useRef:(initial: unknown) => h.banks[h.key]!.refs[h.ri++] ??= {current:initial},
   useMemo:(make: () => unknown) => make(), useEffect:() => {}, useLayoutEffect:() => {},
 }));
-vi.mock('../src/settings/DraftGuard', () => ({useDraft:(active: boolean, draft: any) => {if (active) h.drafts.set(h.key,draft); else h.drafts.delete(h.key);}}));
+vi.mock('../src/settings/DraftGuard', () => ({
+  useDraft:(active: boolean, draft: any) => {if (active) h.drafts.set(h.key,draft); else h.drafts.delete(h.key);},
+  useDraftGuard:() => ({navigate:(action: () => void) => {
+    if (h.drafts.size) h.destination = action;
+    else action();
+  }}),
+}));
 type Element = ReactElement<Record<string, any>>;
 function nodes(node: ReactNode): Element[] {if (Array.isArray(node)) return node.flatMap(nodes); return isValidElement<Record<string, any>>(node) ? [node,...nodes(node.props.children),...nodes(node.props.trailing)] : [];}
 function at<T>(key: string, render: () => T): T {h.key=key; h.banks[key] ??= {state:[],refs:[]}; h.si=h.ri=0; return render();}
@@ -30,7 +36,7 @@ function setup(completionMode: 'manual' | 'long' | 'failures' | 'always' = 'manu
   const changed = (): CardDisplayEditorDraft => {entry(); return h.banks.entry!.state[1] as CardDisplayEditorDraft;};
   return {entry,page,choose,changed,editorProps,props,update:(next: Partial<typeof props>) => {props={...props,...next};}};
 }
-beforeEach(() => {h.banks={}; h.drafts.clear(); vi.clearAllMocks();});
+beforeEach(() => {h.banks={}; h.drafts.clear(); h.destination=undefined; vi.clearAllMocks();});
 
 it('saves reminder and card changes together using the original presentation revision', async () => {
   const ui=setup();
@@ -62,12 +68,19 @@ it('does not materialize untouched inherited reminder fields when another client
   expect(patch).not.toHaveProperty('completionMode'); expect(patch).not.toHaveProperty('longTaskMinutes'); expect(patch).not.toHaveProperty('completionTemplate');
 });
 
-it('retains a reminder-only draft after back navigation and saves it through the shared guard', async () => {
-  const ui=setup(); ui.choose('完成提醒','always');
-  ui.editorProps().onClose(); ui.entry();
-  expect(h.drafts.has('entry')).toBe(true);
+it('asks before leaving a changed card and confirms only a successful save', async () => {
+  const ui=setup();
+  expect(button(ui.page(),'保存并完成')!.props.disabled).toBe(true);
+  ui.choose('完成提醒','always');
+  expect(button(ui.page(),'保存并完成')!.props.disabled).toBe(false);
+  expect(nodes(ui.page()).some(node => node.props.role === 'status' && node.props.children === '未保存')).toBe(true);
+  ui.editorProps().onClose();
+  expect(h.destination).toBeDefined();
+  expect(ui.props.onSave).not.toHaveBeenCalled();
   expect(await h.drafts.get('entry').save()).toBe(true);
+  h.destination?.();
   expect(ui.props.onSave).toHaveBeenCalledExactlyOnceWith({completionMode:'always'},'r1');
+  expect(nodes(ui.entry()).some(node => node.props.role === 'status' && node.props.children === '回复样式已保存。')).toBe(true);
 });
 
 it('preserves a failed reminder draft and uses conflict values only after explicit discard', async () => {
@@ -122,12 +135,18 @@ it('does not save unknown reminder variables or lose the invalid draft', async (
   expect(ui.editorProps().initialReminder.completionTemplate).toBe('完成啦 {{unknown}}');
 });
 
-it('keeps an explicit default template after returning to an editor with an older custom prop', () => {
+it('keeps a reset in the preview and reopens the saved template after discarding it', () => {
   const ui=setup('manual','旧格式 {{task}}');
+  const template = () => nodes(ui.page()).find(node => node.type === 'textarea' && node.props.id === 'completion-reminder-template')!.props.value;
   button(ui.page(),'恢复默认内容')!.props.onClick();
-  ui.editorProps().onClose(); delete h.banks.page;
+  expect(template()).toBe(DEFAULT_COMPLETION_TEMPLATE);
+  ui.editorProps().onClose();
+  h.drafts.get('entry').discard();
+  h.destination?.();
+  delete h.banks.page;
+  expect(ui.props.onSave).not.toHaveBeenCalled();
   button(ui.entry(),'自定义')!.props.onClick();
-  expect(nodes(ui.page()).find(node => node.type === 'textarea' && node.props.id === 'completion-reminder-template')!.props.value).toBe(DEFAULT_COMPLETION_TEMPLATE);
+  expect(template()).toBe('旧格式 {{task}}');
 });
 
 it('opens the same reminder settings from the left and the card and saves button and reply text together',async()=>{
@@ -154,4 +173,46 @@ it('opens the same reminder settings from the left and the card and saves button
   expect(patch.completionTemplate).toBe('{{statusIcon}} 完成啦，花了 {{elapsed}}');
   expect(patch.cardDisplay.blocks.find((block:any)=>block.kind==='reminder').template).toBe('🎉 做完叫我');
   expect(patch.cardDisplay.blocks.find((block:any)=>block.kind==='reminder').requestedTemplate).toBe('✅ 好了会通知你');
+});
+
+it('switches processDetail between compact/balanced/full, updates preview, disables when final-only, and saves cleanly', async () => {
+  const ui = setup();
+  const detailSelect = () => nodes(ui.page()).find(node => node.type === SelectControl && node.props.label === '过程详略')!;
+  expect(detailSelect().props.value).toBe('balanced');
+  expect(detailSelect().props.disabled).toBe(false);
+
+  // Switch to compact -> preview immediately reflects compact merged tool format without output.
+  ui.choose('过程详略', 'compact');
+  expect(detailSelect().props.value).toBe('compact');
+  const compactPreview = JSON.stringify(nodes(ui.page()).find(node => node.type === FeishuCardPreview)!.props.card);
+  expect(compactPreview).toContain('1 项操作');
+  expect(compactPreview).not.toContain('docs/product.md');
+
+  // Switch back to balanced -> draft returns to default (no dirty cardDisplay patch!).
+  ui.choose('过程详略', 'balanced');
+  expect(detailSelect().props.value).toBe('balanced');
+  expect(await ui.editorProps().onSave(ui.changed())).toBe(true);
+  expect(ui.props.onSave).not.toHaveBeenCalled();
+
+  // Switch to full and save -> persists processDetail: 'full'.
+  button(ui.entry(), '自定义')!.props.onClick();
+  ui.choose('过程详略', 'full');
+  expect(await ui.editorProps().onSave(ui.changed())).toBe(true);
+  expect(ui.props.onSave).toHaveBeenCalledOnce();
+  const [patch] = ui.props.onSave.mock.calls[0]!;
+  expect(patch.cardDisplay.reply.processDetail).toBe('full');
+
+  // Disables processDetail when reply output mode is final-only, and toggling back to stream
+  // drops flowModes cleanly so returning to default leaves no residual cardDisplay diff.
+  ui.update({saved: patch.cardDisplay, revision: 'r2'});
+  button(ui.entry(), '自定义')!.props.onClick();
+  ui.choose('回复输出方式', 'final');
+  expect(detailSelect().props.disabled).toBe(true);
+  ui.choose('回复输出方式', 'stream');
+  expect(detailSelect().props.disabled).toBe(false);
+  expect(ui.changed().cardDisplay.reply?.flowModes).toBeUndefined();
+  ui.choose('过程详略', 'balanced');
+  expect(await ui.editorProps().onSave(ui.changed())).toBe(true);
+  expect(ui.props.onSave).toHaveBeenCalledTimes(2);
+  expect(ui.props.onSave.mock.calls[1]![0]).toEqual({cardDisplay: null});
 });

@@ -90,6 +90,10 @@ it('rejects untrusted identity, extra fields and relative paths at the HTTP boun
   expect(parseCollaborationRequest({ action: 'shareUsage', ...target, sections: ['stats', 'heatmap'] })).toMatchObject({ sections: ['stats', 'heatmap'] });
   expect(() => parseCollaborationRequest({ action: 'shareUsage', ...target, sections: ['unknown'] })).toThrow('分享区块无效');
   expect(() => parseCollaborationRequest({ action: 'shareUsage', ...target, sections: 'stats' })).toThrow('分享区块无效');
+  expect(parseCollaborationRequest({ ...created, welcomeMessage: '- 欢迎\r\n- 直接提问\n\n' })).toMatchObject({ welcomeMessage: '- 欢迎\n- 直接提问' });
+  expect(() => parseCollaborationRequest({ ...created, welcomeMessage: '   \n\t ' })).toThrow('入群消息');
+  expect(() => parseCollaborationRequest({ ...created, welcomeMessage: 'bad\u0007bell' })).toThrow('入群消息');
+  expect(() => parseCollaborationRequest({ ...created, welcomeMessage: 'x'.repeat(2001) })).toThrow('入群消息');
 });
 
 it('does not tell a sender to resend a desktop goal interrupted during preparation', async () => {
@@ -529,6 +533,50 @@ it('creates in the bot\'s stable directory once and preserves idempotency across
     expect(await app.collaboration(request)).toEqual(replies[0]);
     expect(fake.creates()).toHaveLength(1);
     await expect(app.collaboration({ ...request, name: 'changed' })).rejects.toThrow('其他参数');
+  } finally { await app.shutdown(); }
+});
+it('creates a group silently by default and sends a guarded Feishu post only when welcomeMessage is given', async () => {
+  backend();
+  const fake = fakeLark();
+  const app = creator(fake.client);
+  try {
+    await app.collaboration({ action: 'createProject', requestId: 'c848d29f-69db-4f53-849d-577453388ac8', name: 'silent-created', kind: 'single', backend: 'codex-appserver' });
+    expect(fake.requests.filter(r => r.path === '/open-apis/im/v1/messages')).toHaveLength(0);
+    expect(fake.requests.some(r => r.path.includes('/pins'))).toBe(false);
+    expect(fake.requests.some(r => r.path.includes('/announcement'))).toBe(false);
+    expect(fake.requests.some(r => r.path.includes('/menu_tree'))).toBe(false);
+    expect(fake.requests.find(r => r.path.includes('/chat_tabs'))?.data).toMatchObject({
+      chat_tabs: [{ tab_name: '👈 使用说明', tab_content: { url: 'https://vonvon.bot/docs/commands/' } }],
+    });
+
+    const welcomeRequest = {
+      action: 'createProject' as const,
+      requestId: 'c848d29f-69db-4f53-849d-577453388ac9',
+      name: 'welcomed-created',
+      kind: 'multi' as const,
+      backend: 'codex-appserver' as const,
+      welcomeMessage: '欢迎 <at user_id="ou_x">小王</at>\n- 直接提问',
+    };
+    const [firstReply, concurrentReply] = await Promise.all([app.collaboration(welcomeRequest), app.collaboration(welcomeRequest)]);
+    expect(firstReply).toEqual(concurrentReply);
+    const messages = fake.requests.filter(r => r.method === 'POST' && r.path === '/open-apis/im/v1/messages');
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.data).toMatchObject({ receive_id: 'oc_c848d29f-69db-4f53-849d-577453388ac9', msg_type: 'post' });
+    const parsedContent = JSON.parse(String((messages[0]?.data as { content: string }).content));
+    expect(parsedContent).toEqual({ zh_cn: { title: '', content: [[{ tag: 'md', text: '欢迎 @小王\n- 直接提问' }]] } });
+    expect(fake.requests.some(r => r.path.includes('/pins'))).toBe(false);
+    expect(fake.requests.some(r => r.path.includes('/announcement'))).toBe(false);
+    expect(fake.requests.some(r => r.path.includes('/menu_tree'))).toBe(false);
+
+    // Restart replay with identical welcomeMessage stays idempotent (still only 1 welcome message); changed/omitted welcomeMessage is refused.
+    await app.shutdown();
+    const restarted = creator(fake.client);
+    try {
+      expect(await restarted.collaboration(welcomeRequest)).toEqual(firstReply);
+      expect(fake.requests.filter(r => r.method === 'POST' && r.path === '/open-apis/im/v1/messages')).toHaveLength(1);
+      await expect(restarted.collaboration({ ...welcomeRequest, welcomeMessage: '不同的入群消息' })).rejects.toThrow('其他参数');
+      await expect(restarted.collaboration({ ...welcomeRequest, welcomeMessage: undefined })).rejects.toThrow('其他参数');
+    } finally { await restarted.shutdown(); }
   } finally { await app.shutdown(); }
 });
 it.each(['directory', 'alias'] as const)('admits an explicit %s before remote creation and retains the request after restart', async selection => {

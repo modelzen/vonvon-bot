@@ -26,6 +26,25 @@ describe('desktop companion RPC capabilities', () => {
       if (chosen.type !== 'response' || chosen.method !== 'directory' || chosen.payload.kind !== 'folderChosen') throw new Error('folder token missing');
       expect(await client.call({ type: 'request', id: 'bind', method: 'command', payload: { type: 'bindGroup', agentId, groupId, projectName: project.name, folder: { kind: 'existing', folderToken: chosen.payload.folder.token }, tool: 'codex', conversation: 'threads' } })).toMatchObject({ type: 'response', payload: { kind: 'applied' } });
       expect(bindGroup).toHaveBeenCalledWith(bot.appId, { chatId: project.chatId, projectName: project.name, directory: homedir(), backend: 'codex-appserver', kind: 'multi' });
+      expect(await client.call({ type: 'request', id: 'bind-welcome', method: 'command', payload: { type: 'bindGroup', agentId, groupId, projectName: project.name, folder: { kind: 'existing', folderToken: chosen.payload.folder.token }, tool: 'codex', conversation: 'threads', welcomeMessage: '- 欢迎使用\r\n- 直接发消息\n\n' } })).toMatchObject({ type: 'response', payload: { kind: 'applied' } });
+      expect(bindGroup).toHaveBeenLastCalledWith(bot.appId, { chatId: project.chatId, projectName: project.name, directory: homedir(), backend: 'codex-appserver', kind: 'multi', welcomeMessage: '- 欢迎使用\n- 直接发消息' });
+      await client.close();
+    } finally { await fixture.close(); }
+  });
+
+  it('forwards optional welcomeMessage on collaboration createProject and omits it when absent', async () => {
+    const projectRecord = { name: 'NewGroup', chatId: project.chatId, cwd: '/tmp', kind: 'multi' as const, backend: 'codex-appserver', enabled: true, revision: 'rev-1' };
+    const collaboration = vi.fn(async () => ({ ok: true, project: projectRecord }));
+    const fixture = await startFixture(fakeService({ listBots: async () => [bot], collaboration }));
+    try {
+      const client = await socketClient(fixture.api.port, fixture.credential); await client.ready();
+      const base = { action: 'createProject' as const, agentId, name: 'NewGroup', folder: { kind: 'default' as const }, tool: 'codex' as const, conversation: 'threads' as const };
+      expect(await client.call({ type: 'request', id: 'create-silent', method: 'collaboration', payload: base })).toMatchObject({ type: 'response', payload: { kind: 'applied' } });
+      expect(collaboration).toHaveBeenLastCalledWith(bot.appId, expect.objectContaining({ action: 'createProject', name: 'NewGroup', backend: 'codex-appserver', kind: 'multi' }));
+      expect((collaboration.mock.calls[0] as unknown[] | undefined)?.[1]).not.toHaveProperty('welcomeMessage');
+
+      expect(await client.call({ type: 'request', id: 'create-welcome', method: 'collaboration', payload: { ...base, welcomeMessage: '**欢迎**\r\n1. 第一步\n' } })).toMatchObject({ type: 'response', payload: { kind: 'applied' } });
+      expect(collaboration).toHaveBeenLastCalledWith(bot.appId, expect.objectContaining({ action: 'createProject', name: 'NewGroup', welcomeMessage: '**欢迎**\n1. 第一步' }));
       await client.close();
     } finally { await fixture.close(); }
   });

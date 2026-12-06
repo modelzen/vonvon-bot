@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { buildDefaultWelcomeMessage } from '@vonvon/protocol';
 import { bindNoMention, noMentionOf, pendingPolicyOf, ruleKind, sessionModeOf, storedMode, type Project } from '../src/project/registry';
 import { buildGroupSettingsCard, buildJoinGroupFormCard, buildNewProjectDoneCard, buildNewProjectFormCard, buildProjectListCard, buildProjectSettingsCard, DM, GS, kindLabel, parseNoMentionPick, SMART_NO_MENTION_NOTE } from '../src/card/dm-cards';
-import { buildWelcomeCard } from '../src/card/command-cards';
 
 const row = (extra: Partial<Project>): Project => ({ name: 'p', chatId: 'oc_p', cwd: '/tmp/p', blank: false, createdAt: 1, ...extra });
 
@@ -85,9 +85,9 @@ describe('s21 DM bind and new-group cards', () => {
     expect(JSON.stringify(buildProjectListCard([smart]))).not.toContain('免@');
     expect(JSON.stringify(buildProjectListCard([single]))).toContain('免@：开');
   });
-  it('the 多会话 welcome card promises 免@ in topics only when it is on', () => {
-    expect(JSON.stringify(buildWelcomeCard('multi', undefined, true))).toContain('免@');
-    expect(JSON.stringify(buildWelcomeCard('multi', undefined, false))).not.toContain('直接发消息（免@）');
+  it('the 多会话 default welcome message promises 免@ in topics only when it is on', () => {
+    expect(buildDefaultWelcomeMessage({ conversation: 'threads', noMention: true })).toContain('免@');
+    expect(buildDefaultWelcomeMessage({ conversation: 'threads', noMention: false })).not.toContain('直接发消息（免@）');
   });
   it('reads an unpicked 免@ as "follow the 会话方式"', () => {
     expect(parseNoMentionPick(undefined)).toBeUndefined();

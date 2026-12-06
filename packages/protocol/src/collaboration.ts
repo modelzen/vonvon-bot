@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {groupDecisionSchema} from "./group-decision.js";
 import {modelCatalogSchema} from "./settings.js";
+import {welcomeMessageSchema} from "./welcome-message.js";
 import { agentIdSchema, conversationSchema, folderTokenSchema, folderSelectionSchema, groupIdSchema, permissionSchema, projectIdSchema, replyModeSchema, toolSchema } from "./domain.js";
 import { backendIdSchema } from "./providers.js";
 
@@ -19,7 +20,7 @@ const folder = folderSelectionSchema;
 
 export const collaborationRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("providerModels"), backend, refresh: z.boolean().optional() }).strict(),
-  z.object({ action: z.literal("createProject"), agentId: agentIdSchema, name: projectName, folder, project: projectIdSchema.optional(), tool: toolSchema, conversation, mode: permissionSchema.optional(), judge: groupDecisionSchema.optional(), response: replyModeSchema.optional() }).strict(),
+  z.object({ action: z.literal("createProject"), agentId: agentIdSchema, name: projectName, folder, project: projectIdSchema.optional(), tool: toolSchema, conversation, mode: permissionSchema.optional(), judge: groupDecisionSchema.optional(), response: replyModeSchema.optional(), welcomeMessage: welcomeMessageSchema.optional() }).strict(),
   z.object({ action: z.literal("project"), ...target }).strict(),
   z.object({ action: z.literal("editProject"), ...target, expectedRevision: revision, folderToken: folderTokenSchema.optional(), project: projectIdSchema.optional(), conversation: conversation.optional(), enabled: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("removeProject"), ...target, expectedRevision: revision }).strict(),

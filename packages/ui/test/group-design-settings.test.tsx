@@ -8,6 +8,7 @@ import {DirectoryPickerProvider} from '../src/directory-picker';
 import {GroupSettingsContent, ModelAccessChoices, modelAccessProblem, WorkspaceFields, type GroupSettingsTab} from '../src/settings/GroupDesignSettings';
 import {groupDesignTabs, groupTabForSection} from '../src/GroupWorkspace';
 import {PersonaEditor} from '../src/settings/PersonaEditor';
+import {DraftGuardProvider} from '../src/settings/DraftGuard';
 
 const client = createClient({isOpen: () => true, onMessage: () => {}, onClose: () => {}, onError: () => {}, send: () => {}, close: async () => {}});
 const section = <const T,>(stored: T) => ({stored, effective: stored, revision: 'r', access: {kind: 'writable' as const}, apply: []});
@@ -29,9 +30,9 @@ const fixture = (): ProjectSettingsView => ({
     run: {...section({pendingPolicy: 'default'}), effective: {pendingPolicy: 'queue'}},
   }, members: {openIds: [], revision: 'm'},
 });
-const render = (tab: GroupSettingsTab, view = fixture()) => renderToStaticMarkup(<ClientProvider client={client}><DirectoryPickerProvider>
+const render = (tab: GroupSettingsTab, view = fixture()) => renderToStaticMarkup(<DraftGuardProvider><ClientProvider client={client}><DirectoryPickerProvider>
   <GroupSettingsContent tab={tab} view={view} refresh={async () => {}} botName="测试 Bot" onOpenTools={() => {}}/>
-</DirectoryPickerProvider></ClientProvider>);
+</DirectoryPickerProvider></ClientProvider></DraftGuardProvider>);
 const catalog: ModelCatalog = {backend: 'codex-appserver', state: 'ready', source: 'backend-provided', observedAt: 1, titleEfforts: ['low', 'high'], models: [
   {id: 'actual-a', displayName: '实际模型 A', description: '', isDefault: true, hidden: false, supportedEfforts: ['low'], defaultEffort: 'low'},
   {id: 'actual-b', displayName: '实际模型 B', description: '', isDefault: false, hidden: false, supportedEfforts: ['high'], defaultEffort: 'high'},
