@@ -220,3 +220,32 @@ it('renders legacy native italic notes without literal underscores and preserves
   const identifiers=renderToStaticMarkup(createElement(FeishuContentSample,{node:{tag:'markdown',content:'run_id 和 _斜体_'}}));
   expect(identifiers).toContain('run_id'); expect(identifiers).toContain('<em>斜体</em>');
 });
+
+it('normalizes default processDetail (balanced) back to null on save and renders compact preview truthfully', () => {
+  const withDefaultDetail = {...defaultCardDisplay(), reply:{streamText:true, collapseAfterRun:true, processDetail:'balanced' as const}};
+  expect(cardDisplaySaveValue(withDefaultDetail)).toBeNull();
+  // Schema-parsed objects have keys in {version, blocks, reply} order and must still normalize back to null.
+  const schemaRoundTripped = cardDisplayConfigSchema.parse(withDefaultDetail);
+  expect(cardDisplaySaveValue(schemaRoundTripped)).toBeNull();
+  // Stale flowModes left after toggling back to streamText: true must also be stripped on save,
+  // while streamText: false keeps its flowModes restore map.
+  const staleFlowModes = {...defaultCardDisplay(), reply:{streamText:true, collapseAfterRun:true, flowModes:{tools:'running' as const}}};
+  expect(cardDisplaySaveValue(staleFlowModes)).toBeNull();
+  const finalWithFlowModes = {...defaultCardDisplay(), reply:{streamText:false, collapseAfterRun:true, flowModes:{tools:'running' as const}}};
+  expect(cardDisplaySaveValue(finalWithFlowModes)?.reply?.flowModes).toEqual({tools:'running'});
+
+  const withCompact = {...defaultCardDisplay(), reply:{streamText:true, collapseAfterRun:true, processDetail:'compact' as const}};
+  expect(cardDisplaySaveValue(withCompact)?.reply?.processDetail).toBe('compact');
+
+  const compactCard = composeCard(toolPreviewFrames.streaming, withCompact, 'streaming', false, undefined, toolPreviewLayoutInputs.streaming);
+  const compactJson = JSON.stringify(compactCard);
+  expect(compactJson).toContain('1 项操作');
+  expect(compactJson).toContain('rg --files');
+  expect(compactJson).not.toContain('docs/product.md');
+  expect(compactJson).toContain('"preview_component":"tools"');
+
+  const fullCard = composeCard(toolPreviewFrames.streaming, {...defaultCardDisplay(), reply:{streamText:true, collapseAfterRun:true, processDetail:'full' as const}}, 'streaming', false, undefined, toolPreviewLayoutInputs.streaming);
+  const fullJson = JSON.stringify(fullCard);
+  expect(fullJson).toContain('搜索文件');
+  expect(fullJson).toContain('docs/product.md');
+});

@@ -34,7 +34,7 @@ import {
 import { blockKey } from './run-segment';
 import { runCardMeter } from './context-gauge';
 import { toolCommand } from '../environment/tool-command';
-import { CARD_DISPLAY_REMINDER_EID, DEFAULT_REMINDER_TEMPLATE, DEFAULT_REMINDER_REQUESTED_TEMPLATE, compileCardDisplay, type CardDisplayLayoutParts, type CardDisplayValues, type CardDisplayConfig } from '@vonvon/protocol';
+import { CARD_DISPLAY_REMINDER_EID, DEFAULT_REMINDER_TEMPLATE, DEFAULT_REMINDER_REQUESTED_TEMPLATE, compileCardDisplay, processDetailOf, type CardDisplayLayoutParts, type CardDisplayValues, type CardDisplayConfig } from '@vonvon/protocol';
 
 /** Action ids for the in-topic run card. */
 export const RC = {
@@ -126,7 +126,7 @@ function reminderControl(cardKey: string, requested: boolean): CardElement {
   };
 }
 
-export type ContinuationReason = 'steer' | 'ask' | 'capacity' | 'answer';
+export type ContinuationReason = 'steer' | 'ask' | 'capacity' | 'answer' | 'prose';
 
 /** Routing + render inputs for one run card. */
 export interface RunCardState {
@@ -145,9 +145,18 @@ export interface RunCardState {
   processOnly?: boolean;
   /** Omit the process panel on standalone final-answer or answer-continuation cards. */
   answerOnly?: boolean;
-  /** Render process blocks in full rich mode without compact output erasure or
-   * omission so multi-card continuation can measure true card capacity. */
+  /** Render process blocks without single-card omission so multi-card continuation can measure true card capacity. */
   unboundedProcess?: boolean;
+  /** Render consecutive tools in merged compact panels (dropping successful outputs, keeping failed errors). */
+  compactProcess?: boolean;
+  /** Keep the newest suffix + pinned compaction/error/running items when single-card omission triggers. */
+  keepLatestOnOmit?: boolean;
+  /** Byte budget override for bounded single-card process rendering. */
+  processBodyBudget?: number;
+  /** Label reason for sliding-window omission notice. */
+  omissionReason?: 'compact' | 'running_only';
+  /** Emergency safety bypass when custom cardDisplay chrome itself exceeds Feishu's card byte/component budget. */
+  bypassCardDisplayLayout?: boolean;
   /** Oversized single items (tool / code block / table / long unbroken text)
    * keyed by blockKey -> attachment status & preview. */
   overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>;
@@ -276,7 +285,7 @@ export function attachRunImages(opts: {
  * The current answer keeps the native typewriter and existing rich media path.
  */
 export function buildRunCard(rc: RunCardState): CardObject {
-  if (!rc.cardDisplay || rc.emptyNote) return buildRunCardBase(rc).card;
+  if (!rc.cardDisplay || rc.emptyNote || rc.bypassCardDisplayLayout) return buildRunCardBase(rc).card;
   try {
     const {card,parts,values} = buildRunCardBase(rc);
     return compileCardDisplay(card,rc.cardDisplay,{phase:rc.rs.terminal === 'running' ? 'running' : 'done',values,scriptValues:rc.cardDisplayValues,parts,strict:rc.strictCardDisplay});
@@ -306,13 +315,15 @@ export function buildRunCardBase(rc: RunCardState): {card:CardObject;parts:CardD
   if (parts.controlsIndex !== undefined && parts.controlsIndex < 0) delete parts.controlsIndex;
   const summary = rc.continued === 'capacity'
     ? '已达单卡容量，继续处理'
-    : rc.continued === 'answer'
-      ? '过程已折叠，最终答复见下一张卡片'
-      : rc.continued === 'ask'
-        ? '已收到选择，继续处理'
-        : rc.continued
-          ? '已接收补充，继续处理'
-          : summaryText(state);
+    : rc.continued === 'prose'
+      ? '过程已收起，继续输出'
+      : rc.continued === 'answer'
+        ? '过程已折叠，最终答复见下一张卡片'
+        : rc.continued === 'ask'
+          ? '已收到选择，继续处理'
+          : rc.continued
+            ? '已接收补充，继续处理'
+            : summaryText(state);
   const result = card(all.map(runTypography), { streaming: running, summary });
   result.body = { ...(result.body as Record<string, unknown>), vertical_spacing: '16px' };
   const usage = state.usage;
@@ -378,12 +389,22 @@ function renderRunning(state: RunState, rc: RunCardState): CardElement[] {
   const answerIdx = rc.processOnly ? -1 : currentAnswerIndex(state.blocks);
   if (!rc.answerOnly) {
     const processBlocks = state.blocks.filter((b, i) => i !== answerIdx && (b.kind !== 'tool'||processBlockVisible(rc,'tool',true)) && (b.kind !== 'reasoning'||processBlockVisible(rc,'reasoning',true)));
+    const detail = processDetailOf(rc.cardDisplay);
+    const compactMode = detail === 'compact';
     const process = buildProcessBodyWithKinds(
       processBlocks,
       rc.images,
       PROCESS_COMPONENT_BUDGET - section.components - sectionPanelOverhead(section.elements),
       true,
-      { unbounded: rc.unboundedProcess, overflowAttachments: rc.overflowAttachments },
+      {
+        unbounded: rc.unboundedProcess && !compactMode && !rc.keepLatestOnOmit,
+        detail,
+        compactTools: compactMode || rc.compactProcess === true,
+        keepLatestOnOmit: compactMode || rc.keepLatestOnOmit === true,
+        omissionReason: rc.omissionReason ?? (compactMode ? 'compact' : undefined),
+        bodyBudget: rc.processBodyBudget,
+        overflowAttachments: rc.overflowAttachments,
+      },
     );
     const title = processTitle(state.terminal, runElapsedMs(state));
     if (process.elements.length) {
@@ -475,12 +496,22 @@ function renderTerminal(state: RunState, rc: RunCardState): CardElement[] {
     const blocks = processBlocks.filter(b=>(b.kind!=='tool'||processBlockVisible(rc,'tool',false))&&(b.kind!=='reasoning'||processBlockVisible(rc,'reasoning',false)));
     const processBudget = rc.localFiles?.links.length
       ? Math.max(10, Math.min(PROCESS_COMPONENT_BUDGET, 170 - fileComponentCount(answerElements))) : PROCESS_COMPONENT_BUDGET;
+    const detail = processDetailOf(rc.cardDisplay);
+    const compactMode = detail === 'compact';
     const processEls = buildProcessBodyWithKinds(
       blocks,
       rc.images,
       Math.max(10, processBudget - section.components - sectionPanelOverhead(section.elements)),
       false,
-      { unbounded: rc.unboundedProcess, overflowAttachments: rc.overflowAttachments },
+      {
+        unbounded: rc.unboundedProcess && !compactMode && !rc.keepLatestOnOmit,
+        detail,
+        compactTools: compactMode || rc.compactProcess === true,
+        keepLatestOnOmit: compactMode || rc.keepLatestOnOmit === true,
+        omissionReason: rc.omissionReason ?? (compactMode ? 'compact' : undefined),
+        bodyBudget: rc.processBodyBudget,
+        overflowAttachments: rc.overflowAttachments,
+      },
     );
     const title = processTitle(state.terminal, runElapsedMs(state));
     if (processEls.elements.length) {
@@ -507,6 +538,8 @@ function renderTerminal(state: RunState, rc: RunCardState): CardElement[] {
 
   if (rc.continued === 'capacity') {
     elements.push(greyNote('已达单卡容量，后续内容见下一张卡片'));
+  } else if (rc.continued === 'prose') {
+    elements.push(greyNote('过程已收起，后续内容见下一张卡片'));
   } else if (rc.continued === 'answer') {
     elements.push(greyNote('过程已折叠，最终答复见下一张卡片'));
   } else if (rc.continued === 'ask') {
