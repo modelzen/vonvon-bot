@@ -205,6 +205,59 @@ describe('welcome-message-markdown', () => {
     expect(reparsed).toEqual(normalizeDoc(doc));
   });
 
+  it('preserves leading spaces on list item first lines with continuations and keeps blank-line-separated lists distinct', () => {
+    const doc: JSONContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'orderedList',
+          content: [
+            {
+              type: 'listItem',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [
+                    { type: 'text', text: '  first' },
+                    { type: 'hardBreak' },
+                    { type: 'text', text: 'continued' },
+                  ],
+                },
+              ],
+            },
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'second' }] }] },
+          ],
+        },
+        {
+          type: 'orderedList',
+          attrs: { start: 1 },
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'restarted' }] }] },
+          ],
+        },
+        {
+          type: 'orderedList',
+          attrs: { start: 9 },
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'from nine' }] }] },
+          ],
+        },
+      ],
+    };
+
+    const { markdown, reparsed } = roundTripDoc(doc);
+    expect(markdown).toBe([
+      '1.   first',
+      '   continued',
+      '2. second',
+      '',
+      '1. restarted',
+      '',
+      '9. from nine',
+    ].join('\n'));
+    expect(reparsed).toEqual(normalizeDoc(doc));
+  });
+
   it('round-trips inline code with backticks and links with brackets, parens, underscores, or adjacent formatting', () => {
     const doc: JSONContent = {
       type: 'doc',

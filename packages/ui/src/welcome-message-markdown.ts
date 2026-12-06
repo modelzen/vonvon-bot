@@ -207,6 +207,7 @@ function serializeList(node: JSONContent, ordered: boolean, baseIndent: string):
 
     const itemLines: string[] = [];
     let firstSegment = true;
+    let prevSegmentKind: Segment['kind'] | null = null;
 
     for (const segment of segments) {
       if (segment.kind === 'paragraph') {
@@ -227,9 +228,12 @@ function serializeList(node: JSONContent, ordered: boolean, baseIndent: string):
         if (firstSegment) {
           itemLines.push(`${baseIndent}${prefix.trimEnd()}`);
           firstSegment = false;
+        } else if (prevSegmentKind === 'list') {
+          itemLines.push('');
         }
         itemLines.push(...segment.lines);
       }
+      prevSegmentKind = segment.kind;
     }
 
     lines.push(itemLines.join('\n'));
@@ -577,25 +581,23 @@ interface ParsedMarker {
 }
 
 function parseListMarker(rest: string): ParsedMarker | null {
-  const bullet = rest.match(/^([-*+])(?:([ \t]+)(.*)|$)/);
+  const bullet = rest.match(/^([-*+])(?:([ \t])(.*)|$)/);
   if (bullet) {
-    const spaces = bullet[2] ?? '';
     return {
       listType: 'bulletList',
       start: 1,
-      markerWidth: spaces ? 1 + spaces.length : 2,
+      markerWidth: 2,
       content: bullet[3] ?? '',
     };
   }
-  const ordered = rest.match(/^(\d+)\.(?:([ \t]+)(.*)|$)/);
+  const ordered = rest.match(/^(\d+)\.(?:([ \t])(.*)|$)/);
   if (ordered) {
     const num = Number.parseInt(ordered[1]!, 10);
-    const spaces = ordered[2] ?? '';
     const digitsLen = ordered[1]!.length + 1;
     return {
       listType: 'orderedList',
       start: Number.isFinite(num) && num > 0 ? num : 1,
-      markerWidth: spaces ? digitsLen + spaces.length : digitsLen + 1,
+      markerWidth: digitsLen + 1,
       content: ordered[3] ?? '',
     };
   }
@@ -656,7 +658,7 @@ export function markdownToWelcomeDoc(raw: string): JSONContent {
       while (listStack.length > 0) {
         const top = listStack[listStack.length - 1]!;
         if (indent > top.markerIndent) break;
-        if (indent === top.markerIndent && marker.listType === top.type) break;
+        if (!sawBlankLine && indent === top.markerIndent && marker.listType === top.type) break;
         listStack.pop();
       }
 
@@ -728,7 +730,7 @@ export function markdownToWelcomeDoc(raw: string): JSONContent {
     }
 
     closeAllLists();
-    paragraphLines.push(paragraphLines.length ? line : rest);
+    paragraphLines.push(line);
     sawBlankLine = false;
   }
 
