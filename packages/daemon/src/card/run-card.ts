@@ -155,6 +155,8 @@ export interface RunCardState {
   processBodyBudget?: number;
   /** Label reason for sliding-window omission notice. */
   omissionReason?: 'compact' | 'running_only';
+  /** Emergency safety bypass when custom cardDisplay chrome itself exceeds Feishu's card byte/component budget. */
+  bypassCardDisplayLayout?: boolean;
   /** Oversized single items (tool / code block / table / long unbroken text)
    * keyed by blockKey -> attachment status & preview. */
   overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>;
@@ -283,7 +285,7 @@ export function attachRunImages(opts: {
  * The current answer keeps the native typewriter and existing rich media path.
  */
 export function buildRunCard(rc: RunCardState): CardObject {
-  if (!rc.cardDisplay || rc.emptyNote) return buildRunCardBase(rc).card;
+  if (!rc.cardDisplay || rc.emptyNote || rc.bypassCardDisplayLayout) return buildRunCardBase(rc).card;
   try {
     const {card,parts,values} = buildRunCardBase(rc);
     return compileCardDisplay(card,rc.cardDisplay,{phase:rc.rs.terminal === 'running' ? 'running' : 'done',values,scriptValues:rc.cardDisplayValues,parts,strict:rc.strictCardDisplay});

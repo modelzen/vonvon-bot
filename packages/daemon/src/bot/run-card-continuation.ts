@@ -67,6 +67,7 @@ const MIN_EARLY_RUNNING_SPLIT_FILL = 0.45;
  * a large trailing text block intact use `'prose'` copy instead of `'capacity'`. */
 const SMALL_PROCESS_SPLIT_THRESHOLD = 0.5;
 const MIN_COMPACT_PROCESS_BUDGET = 4_000;
+const COMPACT_BUDGET_LADDER = [18_000, 14_000, 10_000, 7_000, 4_000, 2_000, 1_000, 500, 256, 0] as const;
 
 export type LiveRolloverPlan =
   | {
@@ -75,6 +76,7 @@ export type LiveRolloverPlan =
       readonly keepLatestOnOmit?: boolean;
       readonly processBodyBudget?: number;
       readonly omissionReason?: 'compact' | 'running_only';
+      readonly bypassCardDisplayLayout?: boolean;
     }
   | {
       readonly action: 'rollover_process';
@@ -87,6 +89,7 @@ export type LiveRolloverPlan =
       readonly keepLatestOnOmit?: boolean;
       readonly processBodyBudget?: number;
       readonly omissionReason?: 'compact' | 'running_only';
+      readonly bypassCardDisplayLayout?: boolean;
       readonly oversizedToUpload?: readonly OversizedUploadSpec[];
     }
   | {
@@ -125,6 +128,7 @@ export interface PlannedTerminalCard {
   readonly keepLatestOnOmit?: boolean;
   readonly processBodyBudget?: number;
   readonly omissionReason?: 'compact' | 'running_only';
+  readonly bypassCardDisplayLayout?: boolean;
   /** Answer text to pass to `outboundFiles.prepare` (only on answer/combined cards). */
   readonly answerText: string;
   /** Oversized items referenced by this card that must be uploaded as attachments. */
@@ -194,6 +198,7 @@ interface FrozenProcessProbeOpts {
   readonly keepLatestOnOmit?: boolean;
   readonly processBodyBudget?: number;
   readonly omissionReason?: 'compact' | 'running_only';
+  readonly bypassCardDisplayLayout?: boolean;
   readonly continued?: ContinuationReason;
 }
 
@@ -220,6 +225,7 @@ function buildFrozenProcessCandidate(
     keepLatestOnOmit: opts.keepLatestOnOmit === true,
     processBodyBudget: opts.processBodyBudget,
     omissionReason: opts.omissionReason,
+    bypassCardDisplayLayout: opts.bypassCardDisplayLayout === true || rc.bypassCardDisplayLayout === true,
     localFiles: undefined,
     overflowAttachments: opts.extraAttachments ?? settledAttachmentsOnly(rc.overflowAttachments),
   };
@@ -268,20 +274,45 @@ function compactBudgetAlongsideAnswer(
   return Math.max(MIN_COMPACT_PROCESS_BUDGET, Math.min(PROCESS_BODY_BUDGET, budget.maxBytes - chromeAndReserve - answerBytes));
 }
 
+interface CompactBudgetFit {
+  readonly processBodyBudget: number;
+  readonly bypassCardDisplayLayout?: boolean;
+}
+
 function fitCompactProcessBudget(
   probe: RunCardState,
   initialBudget: number,
   budget: CardBudget,
   reserve: Partial<CardMetrics>,
-): number | null {
-  const candidates = [
-    initialBudget,
-    ...([18_000, 14_000, 10_000, 7_000, MIN_COMPACT_PROCESS_BUDGET].filter(b => b < initialBudget)),
-  ];
-  for (const processBodyBudget of candidates) {
-    if (tryFitsCard(() => buildRunCard({ ...probe, processBodyBudget }), budget, reserve)) {
-      return processBodyBudget;
+  opts: { readonly minBudget?: number; readonly allowBypassLayout?: boolean } = {},
+): CompactBudgetFit | null {
+  const minBudget = opts.minBudget ?? 0;
+  const tryProbe = (target: RunCardState, res: Partial<CardMetrics>): number | null => {
+    const start = Math.max(minBudget, initialBudget);
+    const candidates = [
+      start,
+      ...COMPACT_BUDGET_LADDER.filter(b => b < start && b >= minBudget),
+    ];
+    for (const processBodyBudget of candidates) {
+      if (tryFitsCard(() => buildRunCard({ ...target, processBodyBudget }), budget, res)) {
+        return processBodyBudget;
+      }
     }
+    return null;
+  };
+
+  const primary = tryProbe(probe, reserve);
+  if (primary !== null) return { processBodyBudget: primary };
+  if ((reserve.bytes ?? 0) > 0 || (reserve.components ?? 0) > 0 || (reserve.tables ?? 0) > 0) {
+    const tight = tryProbe(probe, {});
+    if (tight !== null) return { processBodyBudget: tight };
+  }
+  if (opts.allowBypassLayout && probe.cardDisplay && !probe.bypassCardDisplayLayout) {
+    const nativeProbe: RunCardState = { ...probe, bypassCardDisplayLayout: true };
+    const nativePrimary = tryProbe(nativeProbe, reserve);
+    if (nativePrimary !== null) return { processBodyBudget: nativePrimary, bypassCardDisplayLayout: true };
+    const nativeTight = tryProbe(nativeProbe, {});
+    if (nativeTight !== null) return { processBodyBudget: nativeTight, bypassCardDisplayLayout: true };
   }
   return null;
 }
@@ -411,6 +442,7 @@ export function planLiveRollover(
     keepLatestOnOmit: false,
     processBodyBudget: undefined,
     omissionReason: undefined,
+    bypassCardDisplayLayout: false,
   };
   const processVisible = hasVisibleProcess(baseProbe, processBlocks, true);
   const terminalProcessVisible = hasVisibleProcess(baseProbe, processBlocks, false);
@@ -427,18 +459,30 @@ export function planLiveRollover(
       keepLatestOnOmit: true,
       omissionReason: 'compact',
     };
-    const fittedBudget = fitCompactProcessBudget(compactProbe, availBudget, budget, CONTINUATION_RESERVE);
-    if (fittedBudget !== null) {
+    const fitted = fitCompactProcessBudget(compactProbe, availBudget, budget, CONTINUATION_RESERVE, {
+      minBudget: answerBlock && processVisible ? 500 : 0,
+      allowBypassLayout: !answerBlock,
+    });
+    if (fitted !== null) {
       return {
         action: 'keep',
         compactProcess: true,
         keepLatestOnOmit: true,
         omissionReason: 'compact',
-        processBodyBudget: fittedBudget,
+        processBodyBudget: fitted.processBodyBudget,
+        ...(fitted.bypassCardDisplayLayout ? { bypassCardDisplayLayout: true } : {}),
       };
     }
     if (blocks.length === 0) {
-      return { action: 'keep', compactProcess: true, keepLatestOnOmit: true, omissionReason: 'compact', processBodyBudget: availBudget };
+      const emptyFit = fitCompactProcessBudget(compactProbe, 0, budget, CONTINUATION_RESERVE, { allowBypassLayout: true });
+      return {
+        action: 'keep',
+        compactProcess: true,
+        keepLatestOnOmit: true,
+        omissionReason: 'compact',
+        processBodyBudget: emptyFit?.processBodyBudget ?? 0,
+        ...(emptyFit?.bypassCardDisplayLayout ? { bypassCardDisplayLayout: true } : {}),
+      };
     }
     if (processVisible && terminalProcessVisible && answerBlock) {
       const { candidate: frozenProbe, reserve: frozenReserve } = buildFrozenProcessCandidate(baseProbe, processBlocks, {
@@ -447,13 +491,16 @@ export function planLiveRollover(
         omissionReason: 'compact',
         processBodyBudget: PROCESS_BODY_BUDGET,
       });
-      const frozenBudget = fitCompactProcessBudget(frozenProbe, PROCESS_BODY_BUDGET, budget, frozenReserve);
-      if (frozenBudget !== null) {
+      const frozenFit = fitCompactProcessBudget(frozenProbe, PROCESS_BODY_BUDGET, budget, frozenReserve, {
+        allowBypassLayout: true,
+      });
+      if (frozenFit !== null) {
         const compactFreezeOpts: FrozenProcessProbeOpts = {
           compactProcess: true,
           keepLatestOnOmit: true,
           omissionReason: 'compact',
-          processBodyBudget: frozenBudget,
+          processBodyBudget: frozenFit.processBodyBudget,
+          bypassCardDisplayLayout: frozenFit.bypassCardDisplayLayout,
         };
         const metrics = measureFrozenProcessCandidate(baseProbe, processBlocks, compactFreezeOpts);
         return {
@@ -464,7 +511,8 @@ export function planLiveRollover(
           compactProcess: true,
           keepLatestOnOmit: true,
           omissionReason: 'compact',
-          processBodyBudget: frozenBudget,
+          processBodyBudget: frozenFit.processBodyBudget,
+          ...(frozenFit.bypassCardDisplayLayout ? { bypassCardDisplayLayout: true } : {}),
         };
       }
     }
@@ -475,7 +523,8 @@ export function planLiveRollover(
         compactProcess: true,
         keepLatestOnOmit: true,
         omissionReason: 'compact',
-        processBodyBudget: MIN_COMPACT_PROCESS_BUDGET,
+        processBodyBudget: 0,
+        ...(baseProbe.cardDisplay ? { bypassCardDisplayLayout: true } : {}),
       };
     }
     // Fall through to Case L3 to split/attach the oversized answer.
@@ -509,14 +558,18 @@ export function planLiveRollover(
         keepLatestOnOmit: true,
         omissionReason: 'running_only',
       };
-      const fittedBudget = fitCompactProcessBudget(runningBoundedProbe, availBudget, budget, CONTINUATION_RESERVE);
-      if (fittedBudget !== null || !answerBlock) {
+      const fitted = fitCompactProcessBudget(runningBoundedProbe, availBudget, budget, CONTINUATION_RESERVE, {
+        minBudget: answerBlock ? 500 : 0,
+        allowBypassLayout: !answerBlock,
+      });
+      if (fitted !== null || !answerBlock) {
         return {
           action: 'keep',
           compactProcess: true,
           keepLatestOnOmit: true,
           omissionReason: 'running_only',
-          processBodyBudget: fittedBudget ?? MIN_COMPACT_PROCESS_BUDGET,
+          processBodyBudget: fitted?.processBodyBudget ?? 0,
+          ...(fitted?.bypassCardDisplayLayout || (!fitted && baseProbe.cardDisplay) ? { bypassCardDisplayLayout: true } : {}),
         };
       }
       // Answer itself overflows alongside minimum running-only process -> fall through to Case L3.
@@ -594,8 +647,33 @@ export function planLiveRollover(
         }
       }
 
-      // maxFit === 0: Even the VERY FIRST process block exceeds an empty card!
-      const first = processBlocks[0]!;
+      // Locate the first process block visible at terminal. Leading blocks that are hidden at
+      // terminal (e.g. tools configured with mode === 'running' before an always-visible thinking
+      // block) take zero space on a frozen card and must never be misclassified as oversized.
+      const firstTerminalIdx = processBlocks.findIndex(b => processBlockVisibleFor(baseProbe, b, false));
+      if (firstTerminalIdx < 0) {
+        const runningBoundedProbe: RunCardState = {
+          ...baseProbe,
+          unboundedProcess: false,
+          compactProcess: true,
+          keepLatestOnOmit: true,
+          omissionReason: 'running_only',
+        };
+        const fitted = fitCompactProcessBudget(runningBoundedProbe, PROCESS_BODY_BUDGET, budget, CONTINUATION_RESERVE, {
+          allowBypassLayout: true,
+        });
+        return {
+          action: 'keep',
+          compactProcess: true,
+          keepLatestOnOmit: true,
+          omissionReason: 'running_only',
+          processBodyBudget: fitted?.processBodyBudget ?? 0,
+          ...(fitted?.bypassCardDisplayLayout ? { bypassCardDisplayLayout: true } : {}),
+        };
+      }
+
+      const settledHiddenPrefix = processBlocks.slice(0, firstTerminalIdx).filter(b => !isRunningBlock(b));
+      const first = processBlocks[firstTerminalIdx]!;
       if (first.kind === 'tool') {
         const key = blockKey(first);
         const existing = settled?.get(key);
@@ -617,14 +695,14 @@ export function planLiveRollover(
         const key = blockKey(first);
         const decision = findLiveMarkdownSplit(
           first.content,
-          prefix => fitsFrozenProcessCandidate(baseProbe, [{ ...first, content: prefix, streaming: false }], budget, freezeOpts),
+          prefix => fitsFrozenProcessCandidate(baseProbe, [...settledHiddenPrefix, { ...first, content: prefix, streaming: false }], budget, freezeOpts),
           { live: first.streaming, blockId: key },
         );
         if (decision.kind === 'split') {
           return {
             action: 'rollover_process',
-            frozenBlocks: [{ ...first, content: decision.prefix, streaming: false }],
-            completedBlocks: [],
+            frozenBlocks: [...settledHiddenPrefix, { ...first, content: decision.prefix, streaming: false }],
+            completedBlocks: settledHiddenPrefix,
             partialBlock: { key, kind: first.kind, consumedChars: decision.splitOffset },
             continued: 'capacity',
             compactProcess: allowCompactTools,
@@ -655,8 +733,8 @@ export function planLiveRollover(
             // and advance past it so subsequent content continues cleanly on the next card.
             return {
               action: 'rollover_process',
-              frozenBlocks: [{ ...first, content: inlinePlaceholderFor(decision.item), streaming: false }],
-              completedBlocks: [],
+              frozenBlocks: [...settledHiddenPrefix, { ...first, content: inlinePlaceholderFor(decision.item), streaming: false }],
+              completedBlocks: settledHiddenPrefix,
               partialBlock: { key, kind: first.kind, consumedChars: nextOffset },
               continued: 'capacity',
               compactProcess: allowCompactTools,
@@ -772,6 +850,7 @@ export function planTerminalCards(
     keepLatestOnOmit: detail === 'compact',
     processBodyBudget: undefined,
     omissionReason: detail === 'compact' ? 'compact' : undefined,
+    bypassCardDisplayLayout: false,
     localFiles: undefined,
   };
 
@@ -792,8 +871,11 @@ export function planTerminalCards(
         keepLatestOnOmit: true,
         omissionReason: 'compact',
       };
-      const fittedBudget = fitCompactProcessBudget(compactCombined, availBudget, budget, combinedReserve);
-      if (fittedBudget !== null) {
+      const fitted = fitCompactProcessBudget(compactCombined, availBudget, budget, combinedReserve, {
+        minBudget: strippedAnswer && processVisible ? 500 : 0,
+        allowBypassLayout: !strippedAnswer,
+      });
+      if (fitted !== null) {
         return [{
           role: 'combined',
           blocks,
@@ -802,7 +884,8 @@ export function planTerminalCards(
           compactProcess: true,
           keepLatestOnOmit: true,
           omissionReason: 'compact',
-          processBodyBudget: fittedBudget,
+          processBodyBudget: fitted.processBodyBudget,
+          ...(fitted.bypassCardDisplayLayout ? { bypassCardDisplayLayout: true } : {}),
           answerText: rawAnswer,
           oversized: [],
         }];
@@ -862,8 +945,9 @@ export function planTerminalCards(
         continued: hasAnswerAfter ? 'answer' : undefined,
         processBodyBudget: PROCESS_BODY_BUDGET,
       });
-      const fittedProcessBudget = fitCompactProcessBudget(processProbe, PROCESS_BODY_BUDGET, budget, processReserve)
-        ?? MIN_COMPACT_PROCESS_BUDGET;
+      const fittedProcess = fitCompactProcessBudget(processProbe, PROCESS_BODY_BUDGET, budget, processReserve, {
+        allowBypassLayout: true,
+      });
       cards.push({
         role: 'process',
         blocks: processBlocks,
@@ -873,7 +957,8 @@ export function planTerminalCards(
         compactProcess: true,
         keepLatestOnOmit: true,
         omissionReason: 'compact',
-        processBodyBudget: fittedProcessBudget,
+        processBodyBudget: fittedProcess?.processBodyBudget ?? 0,
+        ...(fittedProcess?.bypassCardDisplayLayout || (!fittedProcess && baseRc.cardDisplay) ? { bypassCardDisplayLayout: true } : {}),
         answerText: '',
         oversized: [],
       });
@@ -927,14 +1012,22 @@ export function planTerminalCards(
       answerOnly: true,
       processOnly: false,
     };
+    const bypassAnswerLayout = Boolean(
+      baseAnswerRc.cardDisplay
+      && !fitsFrozenAnswerCandidate(baseAnswerRc, 'x', { budget, includeTerminalChrome: true }),
+    );
+    const effectiveAnswerRc: RunCardState = bypassAnswerLayout
+      ? { ...baseAnswerRc, bypassCardDisplayLayout: true }
+      : baseAnswerRc;
 
     // Check full final answer against ONE empty card first!
-    if (fitsFrozenAnswerCandidate(baseAnswerRc, strippedAnswer, { budget, includeTerminalChrome: true })) {
+    if (fitsFrozenAnswerCandidate(effectiveAnswerRc, strippedAnswer, { budget, includeTerminalChrome: true })) {
       cards.push({
         role: 'answer',
         blocks: [{ kind: 'text', id: answerBlock?.id ?? 'answer', content: rawAnswer, streaming: false }],
         processOnly: false,
         answerOnly: true,
+        ...(bypassAnswerLayout ? { bypassCardDisplayLayout: true } : {}),
         answerText: rawAnswer,
         oversized: [],
       });
@@ -942,7 +1035,7 @@ export function planTerminalCards(
       // Full answer itself exceeds one empty card -> split at clean paragraph/sentence/atomic boundaries.
       const slices = paginateMarkdown(
         strippedAnswer,
-        (candidateText, _index) => fitsFrozenAnswerCandidate(baseAnswerRc, candidateText, {
+        (candidateText, _index) => fitsFrozenAnswerCandidate(effectiveAnswerRc, candidateText, {
           budget,
           continued: 'capacity',
           includeTerminalChrome: true,
@@ -961,6 +1054,7 @@ export function planTerminalCards(
           processOnly: false,
           answerOnly: true,
           continued: isLast ? undefined : 'capacity',
+          ...(bypassAnswerLayout ? { bypassCardDisplayLayout: true } : {}),
           answerText: slice.text,
           oversized: uploads,
         });
@@ -1332,6 +1426,7 @@ export class RunCardContinuation {
         currentRc.keepLatestOnOmit = plan.keepLatestOnOmit === true;
         currentRc.processBodyBudget = plan.processBodyBudget;
         currentRc.omissionReason = plan.omissionReason;
+        currentRc.bypassCardDisplayLayout = plan.bypassCardDisplayLayout === true;
         currentRc.unboundedProcess = !keepCompactMode;
         // Clear stale streaming previews once the real content fits cleanly.
         if (this.streamingPreviews.size > 0) {
@@ -1426,6 +1521,7 @@ export class RunCardContinuation {
         keepLatestOnOmit: frozenKeepLatest,
         processBodyBudget: plan.action === 'rollover_process' ? plan.processBodyBudget : undefined,
         omissionReason: plan.action === 'rollover_process' ? plan.omissionReason : undefined,
+        bypassCardDisplayLayout: plan.action === 'rollover_process' ? plan.bypassCardDisplayLayout === true : false,
         overflowAttachments: this.uploadedAttachments.size > 0 ? new Map(this.uploadedAttachments) : undefined,
       };
 
@@ -1500,19 +1596,40 @@ export function buildSafeLiveCard(
   rc: RunCardState,
   budget: CardBudget = DEFAULT_CARD_BUDGET,
 ): ReturnType<typeof buildRunCard> {
-  const built = buildRunCard(rc);
-  if (fitsCardMetrics(measureCard(built), budget)) return built;
+  const tryFit = (candidate: RunCardState): ReturnType<typeof buildRunCard> | null => {
+    try {
+      const built = buildRunCard(candidate);
+      return fitsCardMetrics(measureCard(built), budget) ? built : null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryFit(rc);
+  if (direct) return direct;
   const detail = processDetailOf(rc.cardDisplay);
   if (detail === 'balanced' && !rc.compactProcess) {
-    const compacted = buildRunCard({ ...rc, compactProcess: true });
-    if (fitsCardMetrics(measureCard(compacted), budget)) return compacted;
+    const compacted = tryFit({ ...rc, compactProcess: true });
+    if (compacted) return compacted;
   }
-  return buildRunCard({
+  const baseBounded: RunCardState = {
     ...rc,
     compactProcess: true,
     unboundedProcess: false,
     keepLatestOnOmit: detail === 'compact' || rc.keepLatestOnOmit === true,
-  });
+  };
+  const start = rc.processBodyBudget ?? PROCESS_BODY_BUDGET;
+  const budgets = [start, ...COMPACT_BUDGET_LADDER.filter(b => b < start)];
+  for (const processBodyBudget of budgets) {
+    const built = tryFit({ ...baseBounded, processBodyBudget });
+    if (built) return built;
+  }
+  if (rc.cardDisplay && !rc.bypassCardDisplayLayout) {
+    for (const processBodyBudget of [PROCESS_BODY_BUDGET, ...COMPACT_BUDGET_LADDER]) {
+      const built = tryFit({ ...baseBounded, bypassCardDisplayLayout: true, processBodyBudget });
+      if (built) return built;
+    }
+  }
+  return buildRunCard({ ...baseBounded, bypassCardDisplayLayout: true, processBodyBudget: 0 });
 }
 
 /** Build a pending-status attachment view map for initial carrier creation when

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { defaultCardDisplay } from '@vonvon/protocol';
 import { measureCard, DEFAULT_CARD_BUDGET } from '../src/card/card-budget';
+import { assertValidCardDisplay } from '../src/card/card-display-validation';
+import { parseMarkdownBlocks } from '../src/card/content-split';
 import { buildRunCard, type RunCardState } from '../src/card/run-card';
 import { initialState, reduce, type Block, type RunState } from '../src/card/run-state';
 import {
@@ -10,6 +12,7 @@ import {
   sliceRunState,
 } from '../src/card/run-segment';
 import {
+  buildSafeLiveCard,
   planLiveRollover,
   planTerminalCards,
   sendOverflowAttachment,
@@ -498,15 +501,142 @@ describe('processDetail tiers (compact / balanced / full) and boundary fixes', (
     expect(liveJson).toContain('CMD_119_');
     expect(liveJson).not.toContain('OK_OUT');
 
-    // Verify fenced reasoning truncation closes the code fence cleanly.
+    // Verify fenced reasoning truncation closes the code fence cleanly under CommonMark parsing.
     const singleReasonCard = buildRunCard({
       rs: { ...initialState, startedAt: 1, completedAt: 2000, terminal: 'done', footer: null, blocks: [{ kind: 'reasoning', id: 'r_only', content: fencedReasoning, streaming: false }] },
       cardDisplay: compactCardDisplay,
     });
-    const reasonText = JSON.stringify(singleReasonCard);
-    expect(reasonText).toContain('思考较长，已截断');
-    const fenceMatches = reasonText.match(/```/gu) ?? [];
-    expect(fenceMatches.length % 2).toBe(0);
+    const processPanelEl = (singleReasonCard.body as { elements: Array<Record<string, unknown>> }).elements.find(e => e.tag === 'collapsible_panel');
+    const mdEl = (processPanelEl?.elements as Array<{ tag?: string; content?: string }> | undefined)?.find(e => e.tag === 'markdown');
+    expect(mdEl?.content).toContain('思考较长，已截断');
+    const parsedBlocks = parseMarkdownBlocks(mdEl?.content ?? '', { live: true });
+    expect(parsedBlocks.some(b => b.kind === 'code_block')).toBe(true);
+    expect(parsedBlocks.every(b => !b.unclosed)).toBe(true);
+  });
+
+  it('compact fallback stays strictly within card budget even with heavy custom cardDisplay chrome', async () => {
+    const heavyDisplay = defaultCardDisplay();
+    heavyDisplay.reply = { streamText: true, collapseAfterRun: true, processDetail: 'compact' };
+    for (let i = 0; i < 12; i += 1) {
+      heavyDisplay.blocks.push({
+        ...heavyDisplay.blocks[0]!,
+        id: `custom_note_${String(i)}`,
+        kind: 'custom',
+        name: `注释 ${String(i)}`,
+        slot: 'bottom',
+        mode: 'always',
+        source: 'builtin',
+        script: '',
+        template: `C${String(i)}_${'a'.repeat(1_990)}`,
+        contextRules: undefined,
+      });
+    }
+    await assertValidCardDisplay(heavyDisplay);
+
+    const blocks = makeCommands(120, 300, 'ok');
+    const liveRc: RunCardState = {
+      rs: { ...initialState, startedAt: 1, blocks },
+      cardDisplay: heavyDisplay,
+      unboundedProcess: true,
+    };
+    const livePlan = planLiveRollover(liveRc, DEFAULT_CARD_BUDGET);
+    expect(livePlan.action).toBe('keep');
+    const liveBuilt = buildSafeLiveCard({
+      ...liveRc,
+      compactProcess: true,
+      keepLatestOnOmit: true,
+      omissionReason: 'compact',
+      processBodyBudget: livePlan.action === 'keep' ? livePlan.processBodyBudget : undefined,
+      bypassCardDisplayLayout: livePlan.action === 'keep' ? livePlan.bypassCardDisplayLayout : undefined,
+    }, DEFAULT_CARD_BUDGET);
+    const liveMetrics = measureCard(liveBuilt);
+    expect(liveMetrics.bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+    expect(liveMetrics.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
+    expect(liveMetrics.tables).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxTables);
+
+    const terminalRc: RunCardState = {
+      rs: { ...initialState, startedAt: 1, completedAt: 5000, terminal: 'done', footer: null, blocks },
+      cardDisplay: heavyDisplay,
+    };
+    const planned = planTerminalCards(terminalRc, DEFAULT_CARD_BUDGET);
+    expect(planned.length).toBeGreaterThanOrEqual(1);
+    for (const item of planned) {
+      const built = buildRunCard({
+        ...terminalRc,
+        rs: { ...terminalRc.rs, blocks: [...item.blocks] },
+        processOnly: item.processOnly,
+        answerOnly: item.answerOnly,
+        continued: item.continued,
+        unboundedProcess: !item.keepLatestOnOmit,
+        compactProcess: item.compactProcess,
+        keepLatestOnOmit: item.keepLatestOnOmit,
+        processBodyBudget: item.processBodyBudget,
+        omissionReason: item.omissionReason,
+        bypassCardDisplayLayout: item.bypassCardDisplayLayout,
+      });
+      const m = measureCard(built);
+      expect(m.bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+      expect(m.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
+      expect(m.tables).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxTables);
+    }
+  });
+
+  it('sliding window preserves compaction markers, errors, and running tools via graded compression instead of dropping all pins', () => {
+    const blocks: Block[] = [
+      { kind: 'compaction', compaction: { id: 'cmp_pin', status: 'done', before: { used: 180_000, window: 200_000 }, after: { used: 40_000, window: 200_000 } } },
+      { kind: 'tool', tool: { id: 'err_pin', kind: 'command', title: 'npm test', status: 'error', output: 'CRITICAL_ERR_PIN', exitCode: 1 } },
+      ...Array.from({ length: 40 }, (_, i) => ({
+        kind: 'tool' as const,
+        tool: { id: `run_${String(i)}`, kind: 'command' as const, title: `echo RUN_${String(i)}_${'r'.repeat(700)}`, status: 'running' as const },
+      })),
+    ];
+    const rc: RunCardState = {
+      rs: { ...initialState, startedAt: 1, blocks },
+      cardDisplay: compactCardDisplay,
+      unboundedProcess: true,
+    };
+    const plan = planLiveRollover(rc, DEFAULT_CARD_BUDGET);
+    expect(plan.action).toBe('keep');
+    const card = buildSafeLiveCard({
+      ...rc,
+      compactProcess: true,
+      keepLatestOnOmit: true,
+      omissionReason: 'compact',
+      processBodyBudget: plan.action === 'keep' ? plan.processBodyBudget : undefined,
+    }, DEFAULT_CARD_BUDGET);
+    const metrics = measureCard(card);
+    expect(metrics.bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+    const rendered = JSON.stringify(card);
+    expect(rendered).toContain('已压缩');
+    expect(rendered).toContain('CRITICAL_ERR_PIN');
+    expect(rendered).toContain('RUN_0_');
+    expect(rendered).toContain('RUN_39_');
+  });
+
+  it('mixed display mode (tools=running, thinking=always) splits oversized thinking instead of uploading leading short tool as attachment', () => {
+    const mixedDisplay = {
+      ...defaultCardDisplay(),
+      reply: { streamText: true, collapseAfterRun: true, processDetail: 'full' as const },
+      blocks: defaultCardDisplay().blocks.map(b =>
+        b.kind === 'tools' ? { ...b, mode: 'running' as const } : b,
+      ),
+    };
+    const hugeThinking = Array.from({ length: 120 }, (_, i) => `思考段落 ${String(i)}：${'分析约束与边界条件。'.repeat(25)}`).join('\n\n');
+    const blocks: Block[] = [
+      { kind: 'tool', tool: { id: 'short_tool', kind: 'command', title: 'echo small', status: 'done', output: 'ok', exitCode: 0 } },
+      { kind: 'reasoning', id: 'big_think', content: hugeThinking, streaming: true },
+    ];
+    const plan = planLiveRollover({
+      rs: { ...initialState, startedAt: 1, blocks },
+      cardDisplay: mixedDisplay,
+      unboundedProcess: true,
+    }, DEFAULT_CARD_BUDGET);
+    expect(plan.action).toBe('rollover_process');
+    if (plan.action === 'rollover_process') {
+      expect(plan.partialBlock?.kind).toBe('reasoning');
+      expect(plan.partialBlock?.key).toBe('reasoning:big_think');
+      expect(plan.oversizedToUpload).toBeUndefined();
+    }
   });
 
   it('compact tier never truncates final answer and paginates only the final answer if it exceeds one empty card', () => {

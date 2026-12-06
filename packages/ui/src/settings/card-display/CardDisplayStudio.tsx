@@ -443,7 +443,7 @@ export function CardDisplayPage({initial, initialReminder, onDraftChange, onSave
         ? '工具始终合并且不保留正常输出，较长思考会截断；过程超限时保留近期步骤与报错，不续过程卡，最终答复仍完整。'
         : processDetail === 'full'
           ? '不合并工具、不截断思考与过程说明，每步保留工具输出预览；接近单卡上限即续卡，单条超大内容转附件发送。'
-          : '常规任务保留完整工具输出；接近单卡上限时先合并工具、收起正常输出（保留报错与完整思考），仍超出再续卡，不漏步骤。';
+          : '常规任务保留工具输出预览；接近单卡上限时先合并工具、收起正常输出（保留报错与完整思考），仍超出再续卡，不漏步骤。';
   const contextHidden = block?.kind === 'context' && !findComponent(card.body.elements, block.id);
   const component = block ? findComponent(card.body.elements, block.id) ?? exampleNode(block, block.kind === 'context' ? frame : undefined, usage) : undefined;
   const draggedBlock = draft.blocks.find(item => item.id === dragged);

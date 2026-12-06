@@ -155,11 +155,12 @@ export function createTurnMapper(ctx: ClaudeMapContext = {}): TurnMapper {
               kind: toolKind(b.name ?? ''),
             });
           } else if (isServerToolResult(b)) {
+            const returnCode = serverToolReturnCode(b);
             out.push({
               type: 'tool_result',
               itemId: b.tool_use_id,
               output: toolResultText(b.content),
-              exitCode: isServerToolResultError(b) ? 1 : 0,
+              exitCode: returnCode !== undefined ? returnCode : (isServerToolResultError(b) ? 1 : 0),
             });
           }
         }
@@ -404,8 +405,16 @@ function isServerToolResult(b: ContentBlock): b is ContentBlock & { tool_use_id:
   return typeof b.type === 'string' && b.type.endsWith('_tool_result') && typeof b.tool_use_id === 'string' && b.tool_use_id.length > 0;
 }
 
+function serverToolReturnCode(b: ContentBlock): number | undefined {
+  if (typeof b.content !== 'object' || b.content === null || Array.isArray(b.content)) return undefined;
+  const rc = (b.content as { return_code?: unknown }).return_code;
+  return typeof rc === 'number' && Number.isFinite(rc) ? rc : undefined;
+}
+
 function isServerToolResultError(b: ContentBlock): boolean {
   if (b.is_error === true) return true;
+  const rc = serverToolReturnCode(b);
+  if (rc !== undefined && rc !== 0) return true;
   const contentObj = typeof b.content === 'object' && b.content !== null ? b.content as { type?: unknown } : undefined;
   return typeof contentObj?.type === 'string' && contentObj.type.endsWith('_error');
 }

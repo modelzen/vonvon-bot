@@ -112,6 +112,8 @@ describe('createTurnMapper —— SDKMessage → AgentEvent', () => {
           { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [{ type: 'text', text: 'ok' }] },
           { type: 'server_tool_use', id: 'srv_2', name: 'web_search', input: { query: 'rate limit' } },
           { type: 'web_search_tool_result', tool_use_id: 'srv_2', content: { type: 'web_search_tool_result_error', error_code: 'too_many_requests' } },
+          { type: 'server_tool_use', id: 'srv_3', name: 'bash_code_execution', input: { command: 'exit 2' } },
+          { type: 'bash_code_execution_tool_result', tool_use_id: 'srv_3', content: { type: 'bash_code_execution_result', stdout: '', stderr: 'boom', return_code: 2 } },
         ],
       },
     }));
@@ -120,6 +122,8 @@ describe('createTurnMapper —— SDKMessage → AgentEvent', () => {
       { type: 'tool_result', itemId: 'srv_1', output: 'ok', exitCode: 0 },
       { type: 'tool_use', itemId: 'srv_2', title: 'web_search', detail: undefined, kind: 'tool' },
       { type: 'tool_result', itemId: 'srv_2', output: 'too_many_requests', exitCode: 1 },
+      { type: 'tool_use', itemId: 'srv_3', title: 'bash_code_execution', detail: undefined, kind: 'tool' },
+      { type: 'tool_result', itemId: 'srv_3', output: 'boom', exitCode: 2 },
     ]);
   });
 
@@ -131,12 +135,16 @@ describe('createTurnMapper —— SDKMessage → AgentEvent', () => {
       { type: 'web_search_tool_result', tool_use_id: 'cs_1', content: [] },
       { type: 'server_tool_use', id: 'cs_2', name: 'web_search', input: { query: 'bad' } },
       { type: 'web_search_tool_result', tool_use_id: 'cs_2', content: { type: 'web_search_tool_result_error', error_code: 'unavailable' } },
+      { type: 'server_tool_use', id: 'cs_3', name: 'bash_code_execution', input: { command: 'exit 2' } },
+      { type: 'bash_code_execution_tool_result', tool_use_id: 'cs_3', content: { type: 'bash_code_execution_result', stdout: '', stderr: 'boom', return_code: 2 } },
     ]));
     expect(evs).toEqual([
       { type: 'subagent_step', id: 'child', stepId: 'cs_1', title: 'web_search', status: 'running', kind: 'tool', detail: undefined },
       { type: 'subagent_step', id: 'child', stepId: 'cs_1', title: '', status: 'done' },
       { type: 'subagent_step', id: 'child', stepId: 'cs_2', title: 'web_search', status: 'running', kind: 'tool', detail: undefined },
       { type: 'subagent_step', id: 'child', stepId: 'cs_2', title: '', status: 'failed' },
+      { type: 'subagent_step', id: 'child', stepId: 'cs_3', title: 'bash_code_execution', status: 'running', kind: 'tool', detail: undefined },
+      { type: 'subagent_step', id: 'child', stepId: 'cs_3', title: '', status: 'failed' },
     ]);
   });
 

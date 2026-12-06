@@ -19,6 +19,8 @@ const BALANCED_DETAIL_MAX_BYTES = 2_400;
 const BALANCED_OUTPUT_MAX_BYTES = 1_200;
 const COMPACT_DETAIL_MAX_BYTES = 800;
 const COMPACT_ERROR_OUTPUT_MAX_BYTES = 600;
+const ULTRA_COMPACT_DETAIL_MAX_BYTES = 96;
+const ULTRA_COMPACT_ERROR_OUTPUT_MAX_BYTES = 240;
 const COMPACT_REASONING_MAX_BYTES = 1_500;
 const COMPACT_TEXT_MAX_BYTES = 3_000;
 const COMPACT_GROUP_BUDGET = 18_000;
@@ -147,6 +149,10 @@ export function buildProcessBodyWithKinds(
   const forceCompact = opts?.compactTools === true || detail === 'compact';
   const truncateProse = detail === 'compact';
 
+  if (!opts?.unbounded && bodyBudget <= 0) {
+    return { elements: [], kinds: [] };
+  }
+
   if (!forceCompact) {
     const rich = processUnits(blocks, {
       compactTools: false,
@@ -193,14 +199,22 @@ export function buildProcessBodyWithKinds(
   const kept: ProcessUnit[] = [];
   let omitted = 0;
   for (const unit of compact) {
-    // Compaction lines always stay; from the first unit that doesn't fit, the rest are omitted.
-    if (unit.marker || (omitted === 0 && fitsProcessBudget([...kept.map(item => item.element), unit.element], 512, componentBudget, bodyBudget))) {
+    // Compaction lines stay when they fit; from the first unit that doesn't fit, the rest are omitted.
+    if (
+      (unit.marker && fitsProcessBudget([...kept.map(item => item.element), unit.element], 0, componentBudget, bodyBudget))
+      || (omitted === 0 && fitsProcessBudget([...kept.map(item => item.element), unit.element], 512, componentBudget, bodyBudget))
+    ) {
       kept.push(unit);
     } else {
       omitted += unit.itemCount;
     }
   }
-  if (omitted > 0) kept.push({ element: markdown(`_…后续 ${String(omitted)} 项过程已省略（卡片容量限制）_`), itemCount: 0, kind: 'other' });
+  if (omitted > 0) {
+    const notice: ProcessUnit = { element: markdown(`_…后续 ${String(omitted)} 项过程已省略（卡片容量限制）_`), itemCount: 0, kind: 'other' };
+    if (fitsProcessBudget([...kept.map(item => item.element), notice.element], 0, componentBudget, bodyBudget)) {
+      kept.push(notice);
+    }
+  }
   return { elements: kept.map(unit => unit.element), kinds: kept.map(unit => unit.kind) };
 }
 
@@ -218,16 +232,17 @@ function buildLatestBoundedProcess(
   },
 ): { elements: CardElement[]; kinds: Array<'tool' | 'thinking' | 'other'> } {
   const nonEmpty = blocks.filter(b => b.kind === 'tool' || b.kind === 'compaction' || b.content.trim() !== '');
-  if (nonEmpty.length === 0) return { elements: [], kinds: [] };
+  if (nonEmpty.length === 0 || opts.bodyBudget <= 0) return { elements: [], kinds: [] };
 
-  const pinned = new Set<number>();
-  const errorIndices: number[] = [];
+  const compactionIndices: number[] = [];
+  const runningIndices: number[] = [];
+  const allErrorIndices: number[] = [];
   nonEmpty.forEach((b, idx) => {
-    if (b.kind === 'compaction') pinned.add(idx);
-    else if (b.kind === 'tool' && b.tool.status === 'running') pinned.add(idx);
-    else if (b.kind === 'tool' && b.tool.status === 'error') errorIndices.push(idx);
+    if (b.kind === 'compaction') compactionIndices.push(idx);
+    else if (b.kind === 'tool' && b.tool.status === 'running') runningIndices.push(idx);
+    else if (b.kind === 'tool' && b.tool.status === 'error') allErrorIndices.push(idx);
   });
-  for (const idx of errorIndices.slice(-MAX_PINNED_ERRORS)) pinned.add(idx);
+  const recentErrorIndices = allErrorIndices.slice(-MAX_PINNED_ERRORS);
 
   const noticeFor = (omitted: number): ProcessUnit => ({
     element: markdown(
@@ -239,11 +254,11 @@ function buildLatestBoundedProcess(
     kind: 'other',
   });
 
-  const renderSlice = (cutIndex: number, includePinnedBeforeCut: boolean): ProcessUnit[] => {
+  const renderSlice = (cutIndex: number, pinnedSet: ReadonlySet<number>, ultraCompactTools: boolean): ProcessUnit[] => {
     const selected: Block[] = [];
     let omittedBefore = 0;
     for (let i = 0; i < nonEmpty.length; i += 1) {
-      if (i >= cutIndex || (includePinnedBeforeCut && pinned.has(i))) {
+      if (i >= cutIndex || pinnedSet.has(i)) {
         selected.push(nonEmpty[i]!);
       } else {
         omittedBefore += 1;
@@ -251,6 +266,7 @@ function buildLatestBoundedProcess(
     }
     const units = processUnits(selected, {
       compactTools: true,
+      ultraCompactTools,
       detail: opts.detail,
       truncateProse: opts.truncateProse,
       live: opts.live,
@@ -260,13 +276,13 @@ function buildLatestBoundedProcess(
     return omittedBefore > 0 ? [noticeFor(omittedBefore), ...units] : units;
   };
 
-  const searchCut = (includePinnedBeforeCut: boolean): ProcessUnit[] | null => {
-    let lo = 1;
+  const searchCut = (pinnedSet: ReadonlySet<number>, ultraCompactTools: boolean, minCut: number): ProcessUnit[] | null => {
+    let lo = minCut;
     let hi = nonEmpty.length;
     let best: ProcessUnit[] | null = null;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      const candidate = renderSlice(mid, includePinnedBeforeCut);
+      const candidate = renderSlice(mid, pinnedSet, ultraCompactTools);
       const els = candidate.map(u => u.element);
       if (fitsProcessBudget(els, 0, opts.componentBudget, opts.bodyBudget)) {
         best = candidate;
@@ -278,16 +294,51 @@ function buildLatestBoundedProcess(
     return best;
   };
 
-  const bestWithPins = searchCut(true);
-  if (bestWithPins) {
-    return { elements: bestWithPins.map(u => u.element), kinds: bestWithPins.map(u => u.kind) };
+  const finish = (units: readonly ProcessUnit[]) => ({
+    elements: units.map(u => u.element),
+    kinds: units.map(u => u.kind),
+  });
+
+  const allPins = new Set<number>([...compactionIndices, ...recentErrorIndices, ...runningIndices]);
+  // Pass 1: standard compact formatting keeping all pinned items (compaction + recent errors + running tools).
+  const pass1 = searchCut(allPins, false, 1);
+  if (pass1) return finish(pass1);
+
+  // Pass 2: ultra-compact tool summaries (1-line running/routine entries, concise errors) so large parallel
+  // running batches do not crowd out compaction markers, errors, or earlier running tools.
+  const pass2 = searchCut(allPins, true, 0);
+  if (pass2) return finish(pass2);
+
+  // Pass 3: graded pin preservation — keep compaction markers + recent errors while sliding over running/routine items.
+  if (runningIndices.length > 0 && (compactionIndices.length > 0 || recentErrorIndices.length > 0)) {
+    const compactionAndErrors = new Set<number>([...compactionIndices, ...recentErrorIndices]);
+    const pass3 = searchCut(compactionAndErrors, true, 1);
+    if (pass3) return finish(pass3);
   }
-  const bestSuffixOnly = searchCut(false);
-  if (bestSuffixOnly) {
-    return { elements: bestSuffixOnly.map(u => u.element), kinds: bestSuffixOnly.map(u => u.kind) };
+
+  // Pass 4: keep compaction markers + as many newest errors as fit.
+  for (let keepErrs = recentErrorIndices.length - 1; keepErrs >= 1; keepErrs -= 1) {
+    const subset = new Set<number>([...compactionIndices, ...recentErrorIndices.slice(-keepErrs)]);
+    const pass4 = searchCut(subset, true, 1);
+    if (pass4) return finish(pass4);
   }
+
+  // Pass 5: keep compaction markers + newest suffix.
+  if (compactionIndices.length > 0) {
+    const pass5 = searchCut(new Set<number>(compactionIndices), true, 1);
+    if (pass5) return finish(pass5);
+  }
+
+  // Pass 6: newest suffix without pins (still ultra-compact).
+  const pass6 = searchCut(new Set<number>(), true, 1);
+  if (pass6) return finish(pass6);
+
+  // Pass 7: 1-line omission notice if it fits; otherwise empty so card budget is never exceeded.
   const noticeOnly = [noticeFor(nonEmpty.length)];
-  return { elements: noticeOnly.map(u => u.element), kinds: noticeOnly.map(u => u.kind) };
+  if (fitsProcessBudget(noticeOnly.map(u => u.element), 0, opts.componentBudget, opts.bodyBudget)) {
+    return finish(noticeOnly);
+  }
+  return { elements: [], kinds: [] };
 }
 
 function fitsProcessBudget(
@@ -303,6 +354,7 @@ function fitsProcessBudget(
 
 interface ProcessUnitsOptions {
   readonly compactTools: boolean;
+  readonly ultraCompactTools?: boolean;
   readonly detail: CardProcessDetail;
   readonly truncateProse: boolean;
   readonly live: boolean;
@@ -314,11 +366,11 @@ function processUnits(
   blocks: readonly Block[],
   opts: ProcessUnitsOptions,
 ): ProcessUnit[] {
-  const { compactTools, detail, truncateProse, live, images, overflowAttachments } = opts;
+  const { compactTools, ultraCompactTools = false, detail, truncateProse, live, images, overflowAttachments } = opts;
   const units: ProcessUnit[] = [];
   let tools: ToolEntry[] = [];
   const flushTools = (): void => {
-    if (compactTools) units.push(...compactToolUnits(tools, detail, overflowAttachments));
+    if (compactTools) units.push(...compactToolUnits(tools, detail, overflowAttachments, ultraCompactTools));
     else if (tools.length === 1) units.push({ element: toolPanel(tools[0]!, detail, overflowAttachments), itemCount: 1, kind: 'tool' });
     else if (tools.length > 1) units.push({
       element: processPanel(
@@ -361,6 +413,7 @@ function compactToolUnits(
   tools: readonly ToolEntry[],
   detail: CardProcessDetail,
   overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>,
+  ultraCompact = false,
 ): ProcessUnit[] {
   const units: ProcessUnit[] = [];
   let batch: ToolEntry[] = [];
@@ -382,7 +435,9 @@ function compactToolUnits(
   };
 
   for (const tool of tools) {
-    const entry = compactToolEntry(tool, detail, overflowAttachments);
+    const entry = ultraCompact
+      ? ultraCompactToolEntry(tool, overflowAttachments)
+      : compactToolEntry(tool, detail, overflowAttachments);
     const candidate = processPanel(
       toolGroupTitle([...batch, tool]),
       [markdown([...entries, entry].join('\n\n'))],
@@ -395,6 +450,30 @@ function compactToolUnits(
   }
   flush();
   return units;
+}
+
+function ultraCompactToolEntry(
+  tool: ToolEntry,
+  overflowAttachments?: ReadonlyMap<string, OverflowAttachmentView>,
+): string {
+  const presentation = toolPresentation(tool);
+  const overflow = overflowAttachments?.get(`tool:${tool.id}`);
+  if (overflow) {
+    return `**${presentation.header}** ${formatOverflowAttachmentNotice(overflow)}`;
+  }
+  const summarySource = ((tool.kind === 'command' ? tool.title : presentation.command) ?? tool.title)
+    .replace(/\s+/gu, ' ')
+    .trim();
+  const { text, truncated } = sliceUtf8Bytes(summarySource, ULTRA_COMPACT_DETAIL_MAX_BYTES);
+  const inlineSummary = text ? ` \`${(truncated ? `${text}…` : text).replaceAll('`', "'")}\`` : '';
+  const exitSuffix = tool.exitCode !== undefined && tool.exitCode !== null ? ` (退出码 \`${String(tool.exitCode)}\`)` : '';
+  const head = `**${presentation.header}**${inlineSummary}${exitSuffix}`;
+  if (tool.status === 'error' && tool.output !== undefined && tool.output !== '') {
+    const err = sliceUtf8Bytes(tool.output, ULTRA_COMPACT_ERROR_OUTPUT_MAX_BYTES);
+    const errText = err.truncated ? `${err.text}…` : err.text;
+    return `${head}\n${wrapCodeFence(errText)}`;
+  }
+  return head;
 }
 
 function compactToolEntry(
@@ -522,7 +601,7 @@ function truncateBytesWithNotice(value: string, maxBytes: number): string {
   return truncated ? `${text}…\n（内容过长，已截断；完整内容 ${String(value.length)} 字符）` : value;
 }
 
-function closeUnbalancedFence(text: string): string {
+function openFenceInfo(text: string): { char: '`' | '~'; length: number } | null {
   let openFence: { char: '`' | '~'; length: number } | null = null;
   for (const line of text.split('\n')) {
     if (!openFence) {
@@ -537,16 +616,20 @@ function closeUnbalancedFence(text: string): string {
       }
     }
   }
-  if (!openFence) return text;
-  return `${text}\n${openFence.char.repeat(openFence.length)}`;
+  return openFence;
 }
 
 function truncateCompactProse(value: string, maxBytes: number, kind: 'reasoning' | 'text'): string {
   const { text, truncated } = sliceUtf8Bytes(value, maxBytes);
   if (!truncated) return value;
-  const closed = closeUnbalancedFence(text.trimEnd());
+  const trimmed = text.trimEnd();
+  const openFence = openFenceInfo(trimmed);
   const label = kind === 'reasoning' ? '思考较长' : '内容较长';
-  return `${closed}…\n\n_（${label}，已截断；共 ${String(value.length)} 字）_`;
+  if (openFence) {
+    const closingFence = openFence.char.repeat(openFence.length);
+    return `${trimmed}\n…\n${closingFence}\n\n_（${label}，已截断；共 ${String(value.length)} 字）_`;
+  }
+  return `${trimmed}…\n\n_（${label}，已截断；共 ${String(value.length)} 字）_`;
 }
 
 export function runElapsedMs(state: RunState, now = Date.now()): number | undefined {
