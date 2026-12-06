@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link2 } from 'lucide-react';
-import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
+import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
+import { TextSelection } from '@tiptap/pm/state';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import Bold from '@tiptap/extension-bold';
+import Italic from '@tiptap/extension-italic';
+import Code from '@tiptap/extension-code';
 import HardBreak from '@tiptap/extension-hard-break';
 import Link from '@tiptap/extension-link';
-import { ListItem, ListKeymap, OrderedList } from '@tiptap/extension-list';
+import { BulletList, ListItem, ListKeymap, OrderedList } from '@tiptap/extension-list';
 import { Placeholder, UndoRedo } from '@tiptap/extensions';
 import { normalizeWelcomeMessage, WELCOME_MESSAGE_MAX_LENGTH } from '@vonvon/protocol';
 import { isSafeLinkHref, markdownToWelcomeDoc, welcomeDocToMarkdown } from './welcome-message-markdown';
@@ -24,7 +27,14 @@ export interface WelcomeMessageEditorProps {
   onReady?: () => void;
 }
 
-const EMPTY_ACTIVE = { bold: false, orderedList: false, link: false };
+const EMPTY_ACTIVE = { bold: false, italic: false, code: false, bulletList: false, orderedList: false, canLink: false };
+type LinkDraft = { from: number; to: number; label: string; href: string };
+
+function linkSelection(editor: Editor) {
+  const { $from, $to } = editor.state.selection;
+  const selection = TextSelection.between($from, $to);
+  if (selection.$from.parent.isTextblock && selection.$from.sameParent(selection.$to)) return selection;
+}
 
 export default function WelcomeMessageEditor({
   value,
@@ -35,7 +45,7 @@ export default function WelcomeMessageEditor({
   onReset,
   onReady,
 }: WelcomeMessageEditorProps) {
-  const [linkInput, setLinkInput] = useState<string | null>(null);
+  const [linkDraft, setLinkDraft] = useState<LinkDraft>();
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const onReadyRef = useRef(onReady);
@@ -51,6 +61,9 @@ export default function WelcomeMessageEditor({
       Text,
       HardBreak,
       Bold,
+      Italic,
+      Code,
+      BulletList,
       OrderedList,
       ListItem,
       ListKeymap,
@@ -76,6 +89,7 @@ export default function WelcomeMessageEditor({
       },
     },
     onUpdate({ editor: instance }) {
+      setLinkDraft(undefined);
       const next = welcomeDocToMarkdown(instance.getJSON());
       lastSerializedRef.current = next;
       onChangeRef.current(next);
@@ -98,7 +112,7 @@ export default function WelcomeMessageEditor({
     if (normalized === lastSerializedRef.current) return;
     lastSerializedRef.current = normalized;
     editor.commands.setContent(markdownToWelcomeDoc(normalized), { emitUpdate: false });
-    setLinkInput(null);
+    setLinkDraft(undefined);
   }, [editor, value]);
 
   const active = useEditorState({
@@ -107,27 +121,47 @@ export default function WelcomeMessageEditor({
       instance
         ? {
             bold: instance.isActive('bold'),
+            italic: instance.isActive('italic'),
+            code: instance.isActive('code'),
+            bulletList: instance.isActive('bulletList'),
             orderedList: instance.isActive('orderedList'),
-            link: instance.isActive('link'),
+            canLink: Boolean(linkSelection(instance)),
           }
         : EMPTY_ACTIVE,
   }) ?? EMPTY_ACTIVE;
 
-  const linkHref = linkInput?.trim() ?? '';
-  const validLink = isSafeLinkHref(linkHref);
+  function openLink() {
+    if (!editor) return;
+    const href = editor.getAttributes('link').href;
+    if (editor.state.selection.empty && typeof href === 'string') editor.commands.extendMarkRange('link');
+    const selection = linkSelection(editor);
+    if (!selection) return;
+    const { from, to } = selection;
+    setLinkDraft({ from, to, label: editor.state.doc.textBetween(from, to), href: typeof href === 'string' ? href : '' });
+  }
+
   function closeLink() {
-    setLinkInput(null);
+    setLinkDraft(undefined);
     editor?.commands.focus();
   }
+
+  const validLink = Boolean(linkDraft?.label.trim() && isSafeLinkHref(linkDraft.href));
   function applyLink() {
-    if (!editor || disabled || !validLink) return;
+    if (!editor || disabled || !linkDraft || !validLink) return;
+    const { from, to, label } = linkDraft;
+    const href = linkDraft.href.trim();
+    const { doc, storedMarks } = editor.state;
     const chain = editor.chain().focus();
-    if (editor.state.selection.empty && !editor.isActive('link')) {
-      chain.insertContent({ type: 'text', text: linkHref, marks: [{ type: 'link', attrs: { href: linkHref } }] }).run();
+    if (from !== to && doc.textBetween(from, to) === label) {
+      chain.setTextSelection({ from, to }).unsetCode().setLink({ href }).run();
     } else {
-      chain.extendMarkRange('link').setLink({ href: linkHref }).run();
+      const start = doc.resolve(from);
+      const marks = (from === to ? storedMarks ?? start.marks() : start.marksAcross(doc.resolve(to)) ?? [])
+        .filter(mark => mark.type.name !== 'link' && mark.type.name !== 'code')
+        .map(mark => mark.toJSON());
+      chain.insertContentAt({ from, to }, { type: 'text', text: label, marks: [...marks, { type: 'link', attrs: { href } }] }).run();
     }
-    setLinkInput(null);
+    setLinkDraft(undefined);
   }
 
   const length = normalizeWelcomeMessage(value).length;
@@ -153,10 +187,47 @@ export default function WelcomeMessageEditor({
             </button>
             <button
               type="button"
+              className="welcome-editor__tool welcome-editor__tool--italic"
+              aria-label="斜体"
+              aria-pressed={active.italic}
+              title="斜体（Cmd/Ctrl + I）"
+              disabled={disabled || !editor}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => editor?.chain().focus().toggleItalic().run()}
+            >
+              I
+            </button>
+            <button
+              type="button"
+              className="welcome-editor__tool welcome-editor__tool--code"
+              aria-label="行内代码"
+              aria-pressed={active.code}
+              title="行内代码（Cmd/Ctrl + E）"
+              disabled={disabled || !editor}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => editor?.chain().focus().toggleCode().run()}
+            >
+              &lt;/&gt;
+            </button>
+            <span className="welcome-editor__divider" aria-hidden="true" />
+            <button
+              type="button"
               className="welcome-editor__tool"
-              aria-label="编号列表"
+              aria-label="无序列表"
+              aria-pressed={active.bulletList}
+              title="无序列表"
+              disabled={disabled || !editor}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => editor?.chain().focus().toggleBulletList().run()}
+            >
+              • 列表
+            </button>
+            <button
+              type="button"
+              className="welcome-editor__tool"
+              aria-label="有序列表"
               aria-pressed={active.orderedList}
-              title="编号列表"
+              title="有序列表"
               disabled={disabled || !editor}
               onMouseDown={event => event.preventDefault()}
               onClick={() => editor?.chain().focus().toggleOrderedList().run()}
@@ -167,16 +238,11 @@ export default function WelcomeMessageEditor({
               type="button"
               className="welcome-editor__tool welcome-editor__tool--link"
               aria-label="链接"
-              aria-expanded={linkInput !== null}
-              aria-pressed={active.link}
-              title="为选中文字添加链接，或插入网址"
-              disabled={disabled || !editor}
+              aria-expanded={Boolean(linkDraft)}
+              title="添加或编辑链接"
+              disabled={disabled || !active.canLink}
               onMouseDown={event => event.preventDefault()}
-              onClick={() => {
-                if (!editor) return;
-                if (linkInput !== null) closeLink();
-                else setLinkInput(editor.getAttributes('link').href ?? '');
-              }}
+              onClick={linkDraft ? closeLink : openLink}
             >
               <Link2 size={14} aria-hidden="true"/> 链接
             </button>
@@ -195,7 +261,7 @@ export default function WelcomeMessageEditor({
             </button>
           </div>
         </div>
-        {linkInput !== null && (
+        {linkDraft && (
           <form className="welcome-editor__link-form" noValidate onSubmit={event => {event.preventDefault(); applyLink();}}
             onKeyDown={event => {
               if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
@@ -203,8 +269,16 @@ export default function WelcomeMessageEditor({
               event.stopPropagation();
               closeLink();
             }}>
-            <input autoFocus aria-label="链接地址" type="url" placeholder="https://example.com"
-              value={linkInput} disabled={disabled} onChange={event => setLinkInput(event.target.value)}/>
+            <label>
+              显示文字
+              <input autoFocus={linkDraft.from === linkDraft.to} type="text" value={linkDraft.label}
+                disabled={disabled} onChange={event => setLinkDraft({...linkDraft, label:event.target.value})}/>
+            </label>
+            <label>
+              链接地址
+              <input autoFocus={linkDraft.from !== linkDraft.to} type="url" placeholder="https://example.com"
+                value={linkDraft.href} disabled={disabled} onChange={event => setLinkDraft({...linkDraft, href:event.target.value})}/>
+            </label>
             <Button type="submit" size="sm" disabled={disabled || !validLink}>应用链接</Button>
             <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={closeLink}>取消</Button>
           </form>
