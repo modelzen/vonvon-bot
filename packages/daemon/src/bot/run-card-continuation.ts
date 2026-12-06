@@ -1730,44 +1730,70 @@ export function buildSafeLiveCard(
   }
 
   // Even zero process + native layout exceeded budget (e.g. >26 KB live streaming answer
-  // during rollover cooldown): bound the live answer preview cleanly without mutating rc.
+  // or oversized terminal errorMsg during rollover cooldown): bound dynamic text fields cleanly.
+  const boundedErrorMsg = rc.rs.errorMsg && Buffer.byteLength(rc.rs.errorMsg, 'utf8') > 1_200
+    ? truncateMarkdownWithNotice(rc.rs.errorMsg, 1_200, '_（错误信息过长，已截断）_')
+    : rc.rs.errorMsg;
+  const safeBaseRs: RunState = boundedErrorMsg === rc.rs.errorMsg
+    ? rc.rs
+    : { ...rc.rs, errorMsg: boundedErrorMsg };
   const nativeMinimal: RunCardState = {
     ...baseBounded,
+    rs: safeBaseRs,
     bypassCardDisplayLayout: true,
     processBodyBudget: 0,
   };
-  const answerIdx = rc.processOnly ? -1 : currentAnswerIndex(rc.rs.blocks);
+  const boundedErrFit = tryFit(nativeMinimal);
+  if (boundedErrFit) return boundedErrFit;
+
+  const answerIdx = rc.processOnly ? -1 : currentAnswerIndex(safeBaseRs.blocks);
   if (answerIdx >= 0) {
-    const answerBlock = rc.rs.blocks[answerIdx] as Extract<Block, { kind: 'text' }>;
+    const answerBlock = safeBaseRs.blocks[answerIdx] as Extract<Block, { kind: 'text' }>;
     const notice = '_（内容较长，正在继续生成…）_';
     for (const maxBytes of [18_000, 12_000, 8_000, 4_000, 2_000, 1_000, 512, 256]) {
       const truncated = truncateMarkdownWithNotice(answerBlock.content, maxBytes, notice);
-      const nextBlocks = rc.rs.blocks.map((b, i) => (i === answerIdx ? { ...answerBlock, content: truncated } : b));
-      const built = tryFit({ ...nativeMinimal, rs: { ...rc.rs, blocks: nextBlocks } });
+      const nextBlocks = safeBaseRs.blocks.map((b, i) => (i === answerIdx ? { ...answerBlock, content: truncated } : b));
+      const built = tryFit({ ...nativeMinimal, rs: { ...safeBaseRs, blocks: nextBlocks } });
       if (built) return built;
     }
-    const noticeOnlyBlocks = rc.rs.blocks.map((b, i) => (i === answerIdx ? { ...answerBlock, content: notice } : b));
-    const noticeBuilt = tryFit({ ...nativeMinimal, rs: { ...rc.rs, blocks: noticeOnlyBlocks } });
+    const noticeOnlyBlocks = safeBaseRs.blocks.map((b, i) => (i === answerIdx ? { ...answerBlock, content: notice } : b));
+    const noticeBuilt = tryFit({ ...nativeMinimal, rs: { ...safeBaseRs, blocks: noticeOnlyBlocks } });
     if (noticeBuilt) return noticeBuilt;
   }
 
-  // Final defensive floor: strip transient subagents/process chrome so the live update never fails Feishu limits.
+  // Final defensive floor: strip transient chrome and bound errorMsg so the live update
+  // is guaranteed to fit within `budget`.
   const minimalFallback = tryFit({
     ...nativeMinimal,
     rs: {
-      ...rc.rs,
+      ...safeBaseRs,
       blocks: [{ kind: 'text', id: 'safe_live', content: '_（内容较长，正在继续生成…）_', streaming: true }],
       subagents: [],
+      errorMsg: safeBaseRs.errorMsg ? truncateMarkdownWithNotice(safeBaseRs.errorMsg, 400, '') : undefined,
     },
     voiceMessages: undefined,
     sessionNotice: undefined,
+    handoffNotes: undefined,
+    label: undefined,
+    askWaiting: undefined,
   });
   if (minimalFallback) return minimalFallback;
-  return buildRunCard({
-    rs: { ...rc.rs, blocks: [], subagents: [] },
+  const bareFallback = tryFit({
+    rs: {
+      ...safeBaseRs,
+      blocks: [],
+      subagents: [],
+      errorMsg: safeBaseRs.errorMsg ? '运行出错（内容过长）' : undefined,
+    },
     bypassCardDisplayLayout: true,
     processBodyBudget: 0,
   });
+  if (bareFallback) return bareFallback;
+  return {
+    schema: '2.0',
+    config: { update_multi: true },
+    body: { elements: [{ tag: 'markdown', content: '_（内容过长）_' }] },
+  };
 }
 
 /** Build a pending-status attachment view map for initial carrier creation when

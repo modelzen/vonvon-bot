@@ -517,14 +517,17 @@ describe('processDetail tiers (compact / balanced / full) and boundary fixes', (
     expect(parsedBlocks.every(b => !b.unclosed)).toBe(true);
     expect(parsedBlocks.find(b => b.kind === 'code_block')?.raw).not.toContain('…');
 
-    for (const fence of ['```', '````', '~~~']) {
-      const exactClose = `${fence}ts\n${'a'.repeat(1_480)}\n${fence}\n后续说明`;
-      const cutBytes = Buffer.byteLength(`${fence}ts\n${'a'.repeat(1_480)}\n${fence}`, 'utf8');
-      const truncated = truncateMarkdownWithNotice(exactClose, cutBytes, '_（已截断）_');
-      const parsed = parseMarkdownBlocks(truncated, { live: true });
-      expect(parsed.some(b => b.kind === 'code_block')).toBe(true);
-      expect(parsed.every(b => !b.unclosed)).toBe(true);
-      expect(truncated).not.toContain(`${fence}…`);
+    for (const eol of ['\n', '\r\n'] as const) {
+      for (const fence of ['```', '````', '~~~']) {
+        const doc = `开头${eol}${fence}ts${eol}const x = 1;${eol}const y = 2;${eol}${fence}${eol}后续说明`;
+        const totalBytes = Buffer.byteLength(doc, 'utf8');
+        for (let cutBytes = 1; cutBytes <= totalBytes; cutBytes += 1) {
+          const truncated = truncateMarkdownWithNotice(doc, cutBytes, '_（已截断）_');
+          const parsed = parseMarkdownBlocks(truncated, { live: true });
+          expect(parsed.every(b => !b.unclosed)).toBe(true);
+          expect(truncated).not.toContain(`${fence}…`);
+        }
+      }
     }
   });
 
@@ -568,7 +571,7 @@ describe('processDetail tiers (compact / balanced / full) and boundary fixes', (
     expect(liveMetrics.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
     expect(liveMetrics.tables).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxTables);
 
-    // Live cooldown fallback with >36 KB streaming answer must also stay strictly within card budget.
+    // Live cooldown fallback with >36 KB streaming answer AND >36 KB terminal errorMsg must stay within budget.
     const hugeLiveAnswer = buildSafeLiveCard({
       rs: {
         ...initialState,
@@ -582,6 +585,23 @@ describe('processDetail tiers (compact / balanced / full) and boundary fixes', (
     expect(hugeLiveMetrics.bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
     expect(hugeLiveMetrics.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
     expect(hugeLiveMetrics.tables).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxTables);
+
+    const hugeErrorLive = buildSafeLiveCard({
+      rs: reduce(
+        {
+          ...initialState,
+          startedAt: 1,
+          blocks: [...blocks, { kind: 'text', id: 'huge_live_ans', content: '答复。'.repeat(4_000), streaming: true }],
+        },
+        { type: 'error', message: '错误。'.repeat(4_000), willRetry: false },
+      ),
+      cardDisplay: heavyDisplay,
+      unboundedProcess: false,
+    }, DEFAULT_CARD_BUDGET);
+    const hugeErrorMetrics = measureCard(hugeErrorLive);
+    expect(hugeErrorMetrics.bytes).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxBytes);
+    expect(hugeErrorMetrics.components).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxComponents);
+    expect(hugeErrorMetrics.tables).toBeLessThanOrEqual(DEFAULT_CARD_BUDGET.maxTables);
 
     // Terminal with heavy chrome + unbroken 15 KB answer (and attachment resolution) must fit strictly within budget.
     for (const answerContent of ['字'.repeat(5_000), `\`\`\`json\n${'{"k":"v"}\n'.repeat(3_500)}\`\`\``]) {

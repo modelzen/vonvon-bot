@@ -605,7 +605,7 @@ const FENCE_CLOSE_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/u;
 
 function openFenceInfo(text: string): { char: '`' | '~'; length: number } | null {
   let openFence: { char: '`' | '~'; length: number } | null = null;
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r?\n/u)) {
     if (!openFence) {
       const m = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
       if (m && !(m[1]![0] === '`' && (m[2] ?? '').includes('`'))) {
@@ -639,7 +639,7 @@ export function truncateMarkdownWithNotice(
     const closingFence = openFence.char.repeat(openFence.length);
     return `${trimmed}\n${closingFence}\n\n… ${notice}`;
   }
-  const lastLine = trimmed.slice(trimmed.lastIndexOf('\n') + 1);
+  const lastLine = trimmed.split(/\r?\n/u).at(-1) ?? '';
   if (FENCE_CLOSE_LINE_RE.test(lastLine)) {
     return `${trimmed}\n\n… ${notice}`;
   }
