@@ -16,6 +16,20 @@ export function isSafeLinkHref(href: string): boolean {
   }
 }
 
+/** Resolve the editor's link address, keeping explicit HTTP(S) and defaulting a bare host to HTTP. */
+export function normalizeWelcomeLinkInput(input: string): string | undefined {
+  const value = input.trim();
+  if (isSafeLinkHref(value)) return value;
+
+  const authority = value.split(/[/?#]/, 1)[0] ?? '';
+  // A bare domain, localhost, or bracketed IPv6 can include a numeric port.
+  const bareHost = /^(?:localhost|[^.:@\\\s]+(?:\.[^.:@\\\s]+)+\.?|\[[\da-f:.]+\])(?::\d+)?$/iu;
+  if (!bareHost.test(authority) || value.includes('\\')) return undefined;
+
+  const href = `http://${value}`;
+  return isSafeLinkHref(href) ? href : undefined;
+}
+
 function escapeInlineText(text: string): string {
   return text.replace(INLINE_ESCAPE_CHARS, '\\$&');
 }

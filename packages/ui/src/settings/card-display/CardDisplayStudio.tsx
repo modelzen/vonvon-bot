@@ -4,7 +4,7 @@ import {ArrowLeft, Bot, Check, ChevronRight, Code2, Minus, Plus, Pointer, Rotate
 import {Dialog as NativeDialog} from '@base-ui/react/dialog';
 import {Button, FormField, SelectControl, Toggle} from '../../reference/components/ui';
 import {SettingsGroup, SettingsRow} from '../../reference/components/system-settings';
-import {useDraft} from '../DraftGuard';
+import {useDraft, useDraftGuard} from '../DraftGuard';
 import {cardDisplayConfigSchema, completionTemplateSchema, defaultCompletionTemplate, renderCompletionTemplate, DEFAULT_REMINDER_REQUESTED_TEMPLATE, type Agent, type SettingsReply} from '@vonvon/protocol';
 import {AgentAvatar} from '../../AgentAvatar';
 import {settingAnchor} from '../../search';
@@ -30,13 +30,16 @@ function saveError(reply: SettingsReply): string | undefined {
 // Palette/depth: native card colors and pale corner badges, with only component details floating above the canvas.
 // Typography/spacing: system type, 12px controls, 4px rhythm, 16px settings padding.
 export function CardDisplayEntry(props: EntryProps) {
+  const {navigate} = useDraftGuard();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<CardDisplayEditorDraft>();
   const editBaseline = useRef(cardDisplayEditorBaseline(props));
   const [editRevision, setEditRevision] = useState(props.revision);
   const [error, setError] = useState<string>();
+  const [savedNotice, setSavedNotice] = useState(false);
   const [conflictCurrent, setConflictCurrent] = useState<CardDisplayConflictSnapshot>();
   const [conflicted, setConflicted] = useState(false);
+  const dirty = draft !== undefined && Object.keys(cardDisplayEditorPatch(draft, editBaseline.current)).length > 0;
   const working = currentCardDisplaySnapshot(props, conflictCurrent);
   const baseline = cardDisplayEditorBaseline(working);
   const defaults = defaultCompletionReminder();
@@ -55,9 +58,15 @@ export function CardDisplayEntry(props: EntryProps) {
     if (reply.kind !== 'saved' || reply.result.kind !== 'conflict') return;
     try {await props.onRefresh?.();} catch { /* The parent settings page reports read failures. */ }
   }
+  function closeEditor() {
+    setDraft(undefined);
+    setOpen(false);
+    setError(undefined);
+    setConflicted(false);
+  }
   async function save(value: CardDisplayEditorDraft): Promise<boolean> {
     const patch = cardDisplayEditorPatch(value, editBaseline.current);
-    if (!Object.keys(patch).length) {setDraft(undefined); setOpen(false); setError(undefined); setConflictCurrent(undefined); setConflicted(false); return true;}
+    if (!Object.keys(patch).length) {closeEditor(); return true;}
     const parsed = cardDisplayConfigSchema.safeParse(patch.cardDisplay ?? value.cardDisplay);
     if (!parsed.success) {setError(parsed.error.issues.map(issue => `${issue.path.join('.')}：${issue.message}`).join('；')); return false;}
     if (!Number.isInteger(value.longTaskMinutes) || value.longTaskMinutes < 1 || value.longTaskMinutes > 1440) {setError('长任务分钟数请填写 1 到 1440 的整数。'); return false;}
@@ -69,19 +78,27 @@ export function CardDisplayEntry(props: EntryProps) {
       await refreshAfterConflict(reply);
       const failure = saveError(reply);
       if (failure) {setError(failure); return false;}
-      setDraft(undefined); setOpen(false); setError(undefined); setConflictCurrent(undefined); setConflicted(false); return true;
+      closeEditor();
+      setConflictCurrent(undefined);
+      setSavedNotice(true);
+      return true;
     } catch (failure) {setError(failure instanceof Error ? failure.message : '保存失败，请重试。'); return false;}
   }
   function discardConflictedDraft() {
-    setDraft(undefined); setOpen(false); setError(undefined); setConflicted(false);
+    closeEditor();
     setEditRevision(working.revision);
     void props.onRefresh?.().catch(() => {});
   }
-  useDraft(Boolean(draft), {title: '消息卡片', save: async () => draft ? save(draft) : true, discard: discardConflictedDraft});
-  if (open) return <CardDisplayPage {...props} initial={(draft ?? editBaseline.current).cardDisplay} initialReminder={draft ?? editBaseline.current} onDraftChange={setDraft} onSave={save} onClose={() => setOpen(false)} saveError={error} onDiscardConflict={conflicted ? discardConflictedDraft : undefined}/>;
+  useDraft(dirty, {
+    title: '回复卡片样式',
+    save: async () => draft ? save(draft) : true,
+    discard: conflicted ? discardConflictedDraft : closeEditor,
+  });
+  if (open) return <CardDisplayPage {...props} initial={(draft ?? editBaseline.current).cardDisplay} initialReminder={draft ?? editBaseline.current} dirty={dirty} onDraftChange={setDraft} onSave={save} onClose={() => navigate(closeEditor)} saveError={error} onDiscardConflict={conflicted ? discardConflictedDraft : undefined}/>;
   return <>
     <SettingsGroup label="回复样式" id={settingAnchor('回复样式')} footer={props.readonlyMessage}>
-      <SettingsRow title="回复卡片样式" description={isDefault ? `${props.scopeLabel}使用旧版默认展示与完成提醒` : `${props.scopeLabel}已自定义${customDetailSuffix}；可调整卡片样式与完成提醒`} trailing={<Button className="cds-entry-button" size="sm" disabled={props.readonly || Boolean(props.readonlyMessage)} onClick={() => {setError(undefined); if (!draft) editBaseline.current = structuredClone(baseline); setEditRevision(revisionOnOpen(Boolean(draft), editRevision, working.revision)); setOpen(true);}}>自定义<ChevronRight size={13}/></Button>}/>
+      <SettingsRow title="回复卡片样式" description={isDefault ? `${props.scopeLabel}使用旧版默认展示与完成提醒` : `${props.scopeLabel}已自定义${customDetailSuffix}；可调整卡片样式与完成提醒`} trailing={<Button className="cds-entry-button" size="sm" disabled={props.readonly || Boolean(props.readonlyMessage)} onClick={() => {setError(undefined); setSavedNotice(false); if (!draft) editBaseline.current = structuredClone(baseline); setEditRevision(revisionOnOpen(Boolean(draft), editRevision, working.revision)); setOpen(true);}}>自定义<ChevronRight size={13}/></Button>}/>
+      {savedNotice && <p className="cds-save-success" role="status">回复样式已保存。</p>}
       {error && <p className="cds-save-error" role="alert">{error}</p>}
       {conflicted && <div className="cds-conflict-recovery"><Button size="sm" onClick={discardConflictedDraft}>使用最新设置并放弃草稿</Button></div>}
     </SettingsGroup>
@@ -147,7 +164,7 @@ function ContextSettings({block, onChange}: {block: CardBlock; onChange: (rules:
   </div>;
 }
 
-export function CardDisplayPage({initial, initialReminder, onDraftChange, onSave, onClose, saveError: error, onDiscardConflict, agent, botName = 'Bot', groupName = '本群', scopeLabel, completionMode, longTaskMinutes, completionTemplate}: Props & {initial?: CardDisplayDraft; initialReminder?: CompletionReminderDraft & {resetReminder?: true}; onDraftChange?: (value: CardDisplayEditorDraft) => void; onSave: (value: CardDisplayEditorDraft) => Promise<boolean>; onClose: () => void; saveError?: string; onDiscardConflict?: () => void}) {
+export function CardDisplayPage({initial, initialReminder, dirty = false, onDraftChange, onSave, onClose, saveError: error, onDiscardConflict, agent, botName = 'Bot', groupName = '本群', scopeLabel, completionMode, longTaskMinutes, completionTemplate}: Props & {initial?: CardDisplayDraft; initialReminder?: CompletionReminderDraft & {resetReminder?: true}; dirty?: boolean; onDraftChange?: (value: CardDisplayEditorDraft) => void; onSave: (value: CardDisplayEditorDraft) => Promise<boolean>; onClose: () => void; saveError?: string; onDiscardConflict?: () => void}) {
   const page = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const element = page.current;
@@ -437,14 +454,14 @@ export function CardDisplayPage({initial, initialReminder, onDraftChange, onSave
   const processContentHidden = (toolsBlock?.mode === 'off') && (thinkingBlock?.mode === 'off');
   const processDetailDisabled = draft.reply?.streamText === false || processContentHidden;
   const processDetailNote = draft.reply?.streamText === false
-    ? '完成后输出时不展示执行过程，此项不生效。'
+    ? '切回流式输出后可调整。'
     : processContentHidden
-      ? '工具调用与思考内容均已关闭；开启任一项后可调整过程详略。'
+      ? '开启「显示工具调用」或「显示思考内容」后可调整。'
       : processDetail === 'compact'
-        ? '工具始终合并且不保留正常输出，较长思考会截断；过程超限时保留近期步骤与报错，不续过程卡，最终答复仍完整。'
+        ? '合并工具步骤，过程过长时优先保留近期步骤和报错。'
         : processDetail === 'full'
-          ? '不合并工具、不截断思考与过程说明，每步保留工具输出预览；接近单卡上限即续卡，单条超大内容转附件发送。'
-          : '常规任务保留工具输出预览；接近单卡上限时先合并工具、收起正常输出（保留报错与完整思考），仍超出再续卡，不漏步骤。';
+          ? '逐条显示工具调用和输出预览，保留完整思考，按需续卡。'
+          : '保留输出预览，卡片快满时先压缩过程，再按需续卡。';
   const contextHidden = block?.kind === 'context' && !findComponent(card.body.elements, block.id);
   const component = block ? findComponent(card.body.elements, block.id) ?? exampleNode(block, block.kind === 'context' ? frame : undefined, usage) : undefined;
   const draggedBlock = draft.blocks.find(item => item.id === dragged);
@@ -477,7 +494,10 @@ export function CardDisplayPage({initial, initialReminder, onDraftChange, onSave
             <div className="cds-hint"><p className="cds-edit-hint"><Pointer size={18} strokeWidth={1.7} aria-hidden="true"/><span>点击卡片内容进行设置，拖动组件调整位置</span></p><p className="cds-preview-status" role="status">{notice || (dragged ? dragOrigin === 'card' && draggedBlock?.kind !== 'reminder' ? '拖动换位置，拖回左侧隐藏。' : '松开放入指定位置。' : pointerInside || focusInside ? '演示已暂停 · 移出卡片后继续' : draft.reply?.streamText === false ? '完成后输出 · 预览最终回复' : '自动演示 · 移入卡片时暂停')}{previewUsage !== undefined && <button type="button" className="cds-usage-reset" onClick={() => setPreviewUsage(undefined)}>恢复自动用量</button>}</p>{preview.error && <p className="cds-preview-error" role="alert">当前草稿暂时无法预览：{preview.error}</p>}</div>
           </div>
         </div></div></div>
-        <footer className="cds-page-footer"><div className="cds-footer-actions"><Button size="sm" variant="ghost" icon={<Undo2 size={13}/>} title={past.length ? '撤销上一步修改' : '还没有可撤销的修改'} disabled={!past.length || saving} onClick={() => {const prior = past.at(-1); if (prior) {setDraft(prior.cardDisplay); setReminder({completionMode:prior.completionMode,longTaskMinutes:prior.longTaskMinutes,completionTemplate:prior.completionTemplate,...prior.resetReminder && {resetReminder:true}}); onDraftChange?.(prior); setPast(items => items.slice(0, -1)); setNotice('已撤销上一步修改。');}}}>撤销</Button><Button size="sm" variant="ghost" icon={<RotateCcw size={13}/>} disabled={saving} onClick={() => {edit(defaultCardDisplay(), {...defaultCompletionReminder(),resetReminder:true}); setTick(0);}}>恢复默认</Button></div>{error && <span className="cds-dialog-save-error" role="alert">{error}{onDiscardConflict && <button type="button" disabled={saving} onClick={onDiscardConflict}>使用最新设置并放弃草稿</button>}</span>}<Button size="sm" variant="primary" loading={saving} disabled={saving} onClick={() => {setSaving(true); void onSave(structuredClone({cardDisplay:draft, ...reminder})).finally(() => setSaving(false));}}>保存并完成</Button></footer>
+        <footer className="cds-page-footer"><div className="cds-footer-actions"><Button size="sm" variant="ghost" icon={<Undo2 size={13}/>} title={past.length ? '撤销上一步修改' : '还没有可撤销的修改'} disabled={!past.length || saving} onClick={() => {const prior = past.at(-1); if (prior) {setDraft(prior.cardDisplay); setReminder({completionMode:prior.completionMode,longTaskMinutes:prior.longTaskMinutes,completionTemplate:prior.completionTemplate,...prior.resetReminder && {resetReminder:true}}); onDraftChange?.(prior); setPast(items => items.slice(0, -1)); setNotice('已撤销上一步修改。');}}}>撤销</Button><Button size="sm" variant="ghost" icon={<RotateCcw size={13}/>} disabled={saving} onClick={() => {edit(defaultCardDisplay(), {...defaultCompletionReminder(),resetReminder:true}); setTick(0);}}>恢复默认</Button></div>{error && <span className="cds-dialog-save-error" role="alert">{error}{onDiscardConflict && <button type="button" disabled={saving} onClick={onDiscardConflict}>使用最新设置并放弃草稿</button>}</span>}<div className="cds-save-actions">
+          {!error && dirty && <span className="cds-draft-status" role="status">{saving ? '保存中…' : '未保存'}</span>}
+          <Button size="sm" variant="primary" loading={saving} disabled={saving || !dirty} onClick={() => {setSaving(true); void onSave(structuredClone({cardDisplay:draft, ...reminder})).finally(() => setSaving(false));}}>保存并完成</Button>
+        </div></footer>
         {dragPreview && draggedNode && createPortal(<div ref={dragGhost} className="cds-drag-ghost" aria-hidden="true" style={{width:"max-content",maxWidth:dragPreview.width,transform:`translate3d(${dragPreview.x}px,${dragPreview.y}px,0)`}}><FeishuContentSample node={draggedNode}/></div>, document.body)}
         <NativeDialog.Root open={reminderOpen} onOpenChange={setReminderOpen}>
           <NativeDialog.Portal><NativeDialog.Backdrop forceRender className="cds-widget-scrim"/><NativeDialog.Viewport className="cds-widget-viewport"><NativeDialog.Popup className="cds-widget-popup">
